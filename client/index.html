@@ -1,0 +1,629 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Real-Time Chat — Minimal WebSocket Demo Client</title>
+  <style>
+    :root {
+      --bg: #0f172a;
+      --panel: #1e293b;
+      --border: #334155;
+      --text: #e2e8f0;
+      --muted: #94a3b8;
+      --accent: #38bdf8;
+      --ok: #22c55e;
+      --warn: #f59e0b;
+      --err: #ef4444;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      padding: 16px;
+      line-height: 1.4;
+    }
+    h1 { font-size: 1.2rem; margin: 0 0 12px; }
+    h2 { font-size: 0.95rem; margin: 0 0 8px; color: var(--accent); }
+    .grid {
+      display: grid;
+      grid-template-columns: 320px 1fr 280px;
+      gap: 12px;
+      max-width: 1400px;
+      margin: 0 auto;
+    }
+    @media (max-width: 1024px) {
+      .grid { grid-template-columns: 1fr; }
+    }
+    .card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 12px;
+    }
+    label {
+      display: block;
+      font-size: 0.8rem;
+      color: var(--muted);
+      margin: 8px 0 4px;
+    }
+    input, textarea, select, button {
+      width: 100%;
+      padding: 8px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: #0b1220;
+      color: var(--text);
+      font-size: 0.88rem;
+    }
+    button {
+      cursor: pointer;
+      background: #0284c7;
+      border-color: #0284c7;
+      font-weight: 600;
+      margin-top: 8px;
+    }
+    button.secondary { background: #334155; border-color: #475569; }
+    button.danger { background: #b91c1c; border-color: #b91c1c; }
+    button:disabled { opacity: 0.5; cursor: not-allowed; }
+    .row { display: flex; gap: 8px; }
+    .row > * { flex: 1; }
+    .badge {
+      display: inline-block;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 0.75rem;
+      font-weight: 700;
+      background: #334155;
+    }
+    .badge.ok { background: #14532d; color: #86efac; }
+    .badge.warn { background: #78350f; color: #fde68a; }
+    .badge.err { background: #7f1d1d; color: #fecaca; }
+    .messages {
+      height: 360px;
+      overflow-y: auto;
+      background: #0b1220;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 8px;
+      margin-bottom: 8px;
+    }
+    .msg {
+      padding: 6px 8px;
+      border-bottom: 1px solid #1e293b;
+      font-size: 0.85rem;
+    }
+    .msg-meta {
+      font-size: 0.75rem;
+      color: var(--muted);
+    }
+    .seq-pill {
+      display: inline-block;
+      background: #1e3a8a;
+      color: #bfdbfe;
+      padding: 1px 6px;
+      border-radius: 4px;
+      font-family: monospace;
+      margin-right: 6px;
+    }
+    .log-box {
+      height: 180px;
+      overflow-y: auto;
+      background: #0b1220;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 8px;
+      font-family: monospace;
+      font-size: 0.75rem;
+      white-space: pre-wrap;
+    }
+    .list-item {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 4px 0;
+      border-bottom: 1px solid #1e293b;
+      font-size: 0.82rem;
+    }
+    .inline-check {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      margin-top: 8px;
+      font-size: 0.82rem;
+      color: var(--muted);
+    }
+    .inline-check input { width: auto; }
+  </style>
+</head>
+<body>
+  <div style="max-width: 1400px; margin: 0 auto 12px; display: flex; justify-content: space-between; align-items: center;">
+    <h1>Real-Time Chat — Demo WebSocket Client</h1>
+    <div>
+      State: <span id="connState" class="badge">DISCONNECTED</span>
+      <span id="gapBadge" class="badge warn" style="display:none; margin-left:6px;">GAP DETECTED</span>
+    </div>
+  </div>
+
+  <div class="grid">
+    <!-- Left Column: Connection & Auth Config -->
+    <div class="card">
+      <h2>Connection &amp; Auth</h2>
+      <label for="wsUrl">WebSocket Endpoint (wss://...)</label>
+      <input id="wsUrl" type="text" placeholder="wss://xxxxxxxxxx.execute-api.ap-south-1.amazonaws.com/dev" />
+
+      <label for="token">Cognito JWT / ID Token</label>
+      <textarea id="token" rows="3" placeholder="Paste Cognito ID/Access JWT token"></textarea>
+
+      <label class="inline-check">
+        <input id="autoReconnect" type="checkbox" checked />
+        Auto-reconnect with backoff &amp; resume
+      </label>
+
+      <div class="row">
+        <button id="connectBtn" type="button">Connect</button>
+        <button id="disconnectBtn" type="button" class="danger" disabled>Disconnect</button>
+      </div>
+      <div class="row">
+        <button id="heartbeatBtn" type="button" class="secondary" disabled>Send Heartbeat</button>
+        <button id="resumeBtn" type="button" class="secondary" disabled>Resume Room</button>
+      </div>
+
+      <hr style="border-color: var(--border); margin: 12px 0;" />
+
+      <h2>Target Conversation</h2>
+      <label for="targetType">Send Mode</label>
+      <select id="targetType">
+        <option value="roomId">Group / Existing Room (roomId)</option>
+        <option value="recipientUserId">Direct 1:1 (recipientUserId)</option>
+      </select>
+
+      <label for="targetId">Room ID or Recipient User ID</label>
+      <input id="targetId" type="text" placeholder="e.g. room-123 or user-sub-abc" />
+
+      <label for="activeRoomId">Tracked Room ID (for Sequence &amp; Resume)</label>
+      <input id="activeRoomId" type="text" placeholder="roomId (auto-filled on ACK/message)" />
+      <div class="msg-meta" style="margin-top:6px;">
+        Last Processed Seq: <strong id="lastSeqDisplay">0</strong> |
+        Buffered Out-of-Order: <strong id="bufferedDisplay">none</strong>
+      </div>
+    </div>
+
+    <!-- Center Column: Messages & Composer -->
+    <div class="card">
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
+        <h2>Messages</h2>
+        <span id="typingIndicator" class="msg-meta"></span>
+      </div>
+
+      <div id="messages" class="messages"></div>
+
+      <div class="row">
+        <input id="messageBody" type="text" placeholder="Type a message..." />
+        <button id="sendBtn" type="button" style="flex:0 0 110px; margin-top:0;" disabled>Send</button>
+      </div>
+      <div class="row">
+        <button id="typingStartBtn" type="button" class="secondary" disabled>Typing: ON</button>
+        <button id="typingStopBtn" type="button" class="secondary" disabled>Typing: OFF</button>
+        <button id="clearBtn" type="button" class="secondary">Clear Messages</button>
+      </div>
+
+      <h2 style="margin-top: 14px;">Wire Frame Log</h2>
+      <div id="wireLog" class="log-box"></div>
+    </div>
+
+    <!-- Right Column: Presence & ACKs -->
+    <div class="card">
+      <h2>Presence</h2>
+      <div id="presenceList" style="min-height: 140px; margin-bottom: 12px;">
+        <div class="msg-meta">No presence events yet.</div>
+      </div>
+
+      <h2>Recent ACKs</h2>
+      <div id="ackList" style="min-height: 160px;">
+        <div class="msg-meta">No ACKs yet.</div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    (() => {
+      const PROACTIVE_RECONNECT_MS = 110 * 60 * 1000;
+      const DEFAULT_HEARTBEAT_MS = 30_000;
+
+      const el = (id) => document.getElementById(id);
+      const wsUrlInput = el('wsUrl');
+      const tokenInput = el('token');
+      const autoReconnectInput = el('autoReconnect');
+      const connectBtn = el('connectBtn');
+      const disconnectBtn = el('disconnectBtn');
+      const heartbeatBtn = el('heartbeatBtn');
+      const resumeBtn = el('resumeBtn');
+      const targetTypeSelect = el('targetType');
+      const targetIdInput = el('targetId');
+      const activeRoomIdInput = el('activeRoomId');
+      const lastSeqDisplay = el('lastSeqDisplay');
+      const bufferedDisplay = el('bufferedDisplay');
+      const connStateBadge = el('connState');
+      const gapBadge = el('gapBadge');
+      const typingIndicator = el('typingIndicator');
+      const messagesBox = el('messages');
+      const messageBodyInput = el('messageBody');
+      const sendBtn = el('sendBtn');
+      const typingStartBtn = el('typingStartBtn');
+      const typingStopBtn = el('typingStopBtn');
+      const clearBtn = el('clearBtn');
+      const wireLogBox = el('wireLog');
+      const presenceList = el('presenceList');
+      const ackList = el('ackList');
+
+      // Restore non-secret UI settings
+      wsUrlInput.value = localStorage.getItem('rtc:demo:wsUrl') || '';
+      targetIdInput.value = localStorage.getItem('rtc:demo:targetId') || '';
+      activeRoomIdInput.value = localStorage.getItem('rtc:demo:activeRoomId') || '';
+
+      let ws = null;
+      let manualDisconnect = false;
+      let reconnectAttempt = 0;
+      let reconnectTimer = null;
+      let heartbeatTimer = null;
+      let proactiveTimer = null;
+      let heartbeatIntervalMs = DEFAULT_HEARTBEAT_MS;
+
+      // Per-room sequence tracker (mirrors client/room-sync.ts)
+      const roomTrackers = new Map();
+      const presenceMap = new Map();
+
+      function getTracker(roomId) {
+        if (!roomTrackers.has(roomId)) {
+          const saved = Number(localStorage.getItem(`rtc:lastSeq:${roomId}`) || '0');
+          roomTrackers.set(roomId, {
+            lastSeq: Number.isSafeInteger(saved) && saved >= 0 ? saved : 0,
+            buffer: new Map(),
+          });
+        }
+        return roomTrackers.get(roomId);
+      }
+
+      function updateSeqUi(roomId) {
+        if (!roomId || activeRoomIdInput.value.trim() !== roomId) return;
+        const tracker = getTracker(roomId);
+        lastSeqDisplay.textContent = String(tracker.lastSeq);
+        const buffered = Array.from(tracker.buffer.keys()).sort((a, b) => a - b);
+        bufferedDisplay.textContent = buffered.length ? buffered.join(', ') : 'none';
+        gapBadge.style.display = buffered.length ? 'inline-block' : 'none';
+      }
+
+      function ingestRoomMessage(msg) {
+        const tracker = getTracker(msg.roomId);
+        const seq = msg.sequenceNumber;
+        if (seq <= tracker.lastSeq || tracker.buffer.has(seq)) {
+          return { delivered: [], duplicate: true, gapDetected: false };
+        }
+        if (seq > tracker.lastSeq + 1) {
+          tracker.buffer.set(seq, msg);
+          updateSeqUi(msg.roomId);
+          return { delivered: [], duplicate: false, gapDetected: true };
+        }
+        const delivered = [msg];
+        tracker.lastSeq = seq;
+        while (tracker.buffer.has(tracker.lastSeq + 1)) {
+          const next = tracker.lastSeq + 1;
+          delivered.push(tracker.buffer.get(next));
+          tracker.buffer.delete(next);
+          tracker.lastSeq = next;
+        }
+        localStorage.setItem(`rtc:lastSeq:${msg.roomId}`, String(tracker.lastSeq));
+        updateSeqUi(msg.roomId);
+        return { delivered, duplicate: false, gapDetected: false };
+      }
+
+      function logWire(direction, data) {
+        const ts = new Date().toISOString().slice(11, 23);
+        const line = `[${ts}] ${direction} ${typeof data === 'string' ? data : JSON.stringify(data)}\n`;
+        wireLogBox.textContent += line;
+        wireLogBox.scrollTop = wireLogBox.scrollHeight;
+      }
+
+      function setConnectionState(state, cls) {
+        connStateBadge.textContent = state;
+        connStateBadge.className = `badge ${cls || ''}`.trim();
+        const connected = state === 'CONNECTED';
+        connectBtn.disabled = connected || state === 'CONNECTING';
+        disconnectBtn.disabled = !connected && state !== 'CONNECTING' && state !== 'RECONNECTING';
+        heartbeatBtn.disabled = !connected;
+        resumeBtn.disabled = !connected;
+        sendBtn.disabled = !connected;
+        typingStartBtn.disabled = !connected;
+        typingStopBtn.disabled = !connected;
+      }
+
+      function appendMessage(msg) {
+        const row = document.createElement('div');
+        row.className = 'msg';
+        row.innerHTML = `
+          <div>
+            <span class="seq-pill">#${msg.sequenceNumber}</span>
+            <strong>${escapeHtml(msg.senderId)}</strong>: ${escapeHtml(msg.body)}
+          </div>
+          <div class="msg-meta">
+            room=${escapeHtml(msg.roomId)} | msgId=${escapeHtml(msg.messageId)} | ${escapeHtml(msg.createdAt)}
+            ${msg.correlationId ? ` | corr=${escapeHtml(msg.correlationId)}` : ''}
+          </div>
+        `;
+        messagesBox.appendChild(row);
+        messagesBox.scrollTop = messagesBox.scrollHeight;
+      }
+
+      function appendAck(ack) {
+        if (ackList.firstElementChild?.classList.contains('msg-meta')) {
+          ackList.innerHTML = '';
+        }
+        const item = document.createElement('div');
+        item.className = 'list-item';
+        item.innerHTML = `
+          <span><code>#${ack.sequenceNumber}</code> ${escapeHtml(ack.messageId.slice(0, 8))}...</span>
+          <span class="badge ${ack.isDuplicate ? 'warn' : 'ok'}">${ack.isDuplicate ? 'DUP' : 'OK'}</span>
+        `;
+        ackList.prepend(item);
+      }
+
+      function renderPresence() {
+        presenceList.innerHTML = '';
+        if (presenceMap.size === 0) {
+          presenceList.innerHTML = '<div class="msg-meta">No presence events yet.</div>';
+          return;
+        }
+        for (const [userId, info] of presenceMap.entries()) {
+          const item = document.createElement('div');
+          item.className = 'list-item';
+          item.innerHTML = `
+            <span>${escapeHtml(userId)}</span>
+            <span class="badge ${info.status === 'online' ? 'ok' : ''}">${escapeHtml(info.status)}</span>
+          `;
+          presenceList.appendChild(item);
+        }
+      }
+
+      function escapeHtml(str) {
+        return String(str)
+          .replaceAll('&', '&amp;')
+          .replaceAll('<', '&lt;')
+          .replaceAll('>', '&gt;')
+          .replaceAll('"', '&quot;')
+          .replaceAll("'", '&#39;');
+      }
+
+      function sendJson(payload) {
+        if (!ws || ws.readyState !== WebSocket.OPEN) return false;
+        const raw = JSON.stringify(payload);
+        ws.send(raw);
+        logWire('OUT ->', raw);
+        return true;
+      }
+
+      function clearTimers() {
+        if (heartbeatTimer) clearInterval(heartbeatTimer);
+        if (proactiveTimer) clearTimeout(proactiveTimer);
+        if (reconnectTimer) clearTimeout(reconnectTimer);
+        heartbeatTimer = null;
+        proactiveTimer = null;
+        reconnectTimer = null;
+      }
+
+      function startHeartbeat() {
+        if (heartbeatTimer) clearInterval(heartbeatTimer);
+        heartbeatTimer = setInterval(() => {
+          sendJson({ action: 'heartbeat' });
+        }, heartbeatIntervalMs);
+      }
+
+      function sendResumeForActiveRoom(roomIdOverride) {
+        const roomId = (roomIdOverride || activeRoomIdInput.value).trim();
+        if (!roomId) return;
+        const tracker = getTracker(roomId);
+        sendJson({
+          action: 'resume',
+          rooms: [{ roomId, lastSequence: tracker.lastSeq }],
+          limitPerRoom: 50,
+        });
+      }
+
+      function connect() {
+        const baseUrl = wsUrlInput.value.trim();
+        const token = tokenInput.value.trim();
+        if (!baseUrl || !token) {
+          alert('Enter both WebSocket Endpoint and Cognito JWT Token.');
+          return;
+        }
+
+        localStorage.setItem('rtc:demo:wsUrl', baseUrl);
+        manualDisconnect = false;
+        clearTimers();
+        setConnectionState('CONNECTING', 'warn');
+
+        const sep = baseUrl.includes('?') ? '&' : '?';
+        const fullUrl = `${baseUrl}${sep}token=${encodeURIComponent(token)}`;
+        ws = new WebSocket(fullUrl);
+
+        ws.addEventListener('open', () => {
+          reconnectAttempt = 0;
+          setConnectionState('CONNECTED', 'ok');
+          logWire('SYS', 'WebSocket connected');
+          startHeartbeat();
+
+          proactiveTimer = setTimeout(() => {
+            logWire('SYS', 'Proactive 2h reconnect triggered');
+            if (ws) ws.close(1000, 'Proactive reconnect');
+          }, PROACTIVE_RECONNECT_MS);
+
+          if (activeRoomIdInput.value.trim()) {
+            sendResumeForActiveRoom();
+          }
+        });
+
+        ws.addEventListener('message', (event) => {
+          logWire('IN  <-', event.data);
+          let data;
+          try {
+            data = JSON.parse(event.data);
+          } catch {
+            return;
+          }
+
+          if (data.action === 'message') {
+            if (!activeRoomIdInput.value.trim()) {
+              activeRoomIdInput.value = data.roomId;
+              localStorage.setItem('rtc:demo:activeRoomId', data.roomId);
+            }
+            const res = ingestRoomMessage(data);
+            for (const m of res.delivered) {
+              appendMessage(m);
+            }
+            if (res.gapDetected) {
+              logWire('SYS', `Gap detected in ${data.roomId}; requesting resume`);
+              sendResumeForActiveRoom(data.roomId);
+            }
+          } else if (data.action === 'ack') {
+            if (data.roomId && !activeRoomIdInput.value.trim()) {
+              activeRoomIdInput.value = data.roomId;
+              localStorage.setItem('rtc:demo:activeRoomId', data.roomId);
+            }
+            appendAck(data);
+            if (data.roomId && data.sequenceNumber) {
+              const tracker = getTracker(data.roomId);
+              if (data.sequenceNumber === tracker.lastSeq + 1) {
+                tracker.lastSeq = data.sequenceNumber;
+                localStorage.setItem(`rtc:lastSeq:${data.roomId}`, String(tracker.lastSeq));
+              }
+              updateSeqUi(data.roomId);
+            }
+          } else if (data.action === 'heartbeatAck') {
+            if (data.nextHeartbeatMs && data.nextHeartbeatMs !== heartbeatIntervalMs) {
+              heartbeatIntervalMs = data.nextHeartbeatMs;
+              startHeartbeat();
+            }
+            if (data.status === 'reconnect' && ws) {
+              logWire('SYS', 'Server requested reconnect via heartbeatAck');
+              ws.close(1000, 'Server requested reconnect');
+            }
+          } else if (data.action === 'presence') {
+            presenceMap.set(data.userId, { status: data.status, lastSeenAt: data.lastSeenAt });
+            renderPresence();
+          } else if (data.action === 'typing') {
+            typingIndicator.textContent = data.isTyping
+              ? `${data.userId} is typing...`
+              : '';
+          } else if (data.action === 'resumeAck' && Array.isArray(data.rooms)) {
+            for (const roomRes of data.rooms) {
+              for (const m of roomRes.messages) {
+                const res = ingestRoomMessage(m);
+                for (const delivered of res.delivered) {
+                  appendMessage(delivered);
+                }
+              }
+              if (roomRes.hasMore) {
+                sendJson({
+                  action: 'resume',
+                  rooms: [{ roomId: roomRes.roomId, lastSequence: roomRes.nextAfterSequence }],
+                  limitPerRoom: 50,
+                });
+              }
+            }
+          }
+        });
+
+        ws.addEventListener('close', (event) => {
+          clearTimers();
+          logWire('SYS', `WebSocket closed (code=${event.code}, reason=${event.reason || 'none'})`);
+          if (manualDisconnect || !autoReconnectInput.checked) {
+            setConnectionState('DISCONNECTED', '');
+            return;
+          }
+          reconnectAttempt++;
+          const delayMs = Math.min(30_000, 1000 * 2 ** (reconnectAttempt - 1));
+          setConnectionState('RECONNECTING', 'warn');
+          logWire('SYS', `Reconnecting in ${delayMs}ms (attempt ${reconnectAttempt})`);
+          reconnectTimer = setTimeout(connect, delayMs);
+        });
+
+        ws.addEventListener('error', () => {
+          logWire('ERR', 'WebSocket error occurred');
+        });
+      }
+
+      connectBtn.addEventListener('click', connect);
+
+      disconnectBtn.addEventListener('click', () => {
+        manualDisconnect = true;
+        clearTimers();
+        if (ws) ws.close(1000, 'Client disconnect');
+        setConnectionState('DISCONNECTED', '');
+      });
+
+      heartbeatBtn.addEventListener('click', () => {
+        sendJson({ action: 'heartbeat' });
+      });
+
+      resumeBtn.addEventListener('click', () => {
+        sendResumeForActiveRoom();
+      });
+
+      activeRoomIdInput.addEventListener('change', () => {
+        const roomId = activeRoomIdInput.value.trim();
+        localStorage.setItem('rtc:demo:activeRoomId', roomId);
+        updateSeqUi(roomId);
+      });
+
+      targetIdInput.addEventListener('change', () => {
+        localStorage.setItem('rtc:demo:targetId', targetIdInput.value.trim());
+      });
+
+      function sendMessage() {
+        const body = messageBodyInput.value.trim();
+        const targetId = targetIdInput.value.trim();
+        if (!body || !targetId) return;
+
+        const messageId = crypto.randomUUID();
+        const correlationId = crypto.randomUUID();
+        const payload = {
+          action: 'sendMessage',
+          messageId,
+          correlationId,
+          body,
+          [targetTypeSelect.value]: targetId,
+        };
+        if (sendJson(payload)) {
+          messageBodyInput.value = '';
+        }
+      }
+
+      sendBtn.addEventListener('click', sendMessage);
+      messageBodyInput.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') sendMessage();
+      });
+
+      typingStartBtn.addEventListener('click', () => {
+        const roomId = activeRoomIdInput.value.trim() || targetIdInput.value.trim();
+        if (roomId) sendJson({ action: 'typing', roomId, isTyping: true });
+      });
+
+      typingStopBtn.addEventListener('click', () => {
+        const roomId = activeRoomIdInput.value.trim() || targetIdInput.value.trim();
+        if (roomId) sendJson({ action: 'typing', roomId, isTyping: false });
+      });
+
+      clearBtn.addEventListener('click', () => {
+        messagesBox.innerHTML = '';
+        wireLogBox.textContent = '';
+      });
+
+      if (activeRoomIdInput.value.trim()) {
+        updateSeqUi(activeRoomIdInput.value.trim());
+      }
+    })();
+  </script>
+</body>
+</html>

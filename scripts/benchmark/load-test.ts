@@ -1,0 +1,383 @@
+import 'dotenv/config';
+import { randomUUID } from 'node:crypto';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { dirname } from 'node:path';
+import { createGroupRoom } from '../../src/repositories';
+import { cleanupCognitoBenchUsers, resolveDistinctUsers } from './cognito-users';
+import { type AuthenticatedUser, BENCHMARK_ROOM_PREFIX, REGION, WS_URL } from './config';
+import { cleanupBenchmarkRoom, verifyDisconnectCleanup } from './dynamodb-cleanup';
+import { closeSocketsSafely, connectSocket } from './ws-client';
+
+const LOAD_CONNECTIONS_PER_USER = Number(process.env.LOAD_CONNECTIONS_PER_USER || 4);
+const LOAD_CONCURRENT_SENDERS = Number(process.env.LOAD_CONCURRENT_SENDERS || 10);
+const LOAD_MESSAGES_PER_SENDER = Number(process.env.LOAD_MESSAGES_PER_SENDER || 10);
+const LOAD_RECONNECT_COUNT = Number(process.env.LOAD_RECONNECT_COUNT || 20);
+const CONNECT_BATCH_SIZE = Number(process.env.LOAD_CONNECT_BATCH_SIZE || 20);
+const ACK_TIMEOUT_MS = Number(process.env.LOAD_ACK_TIMEOUT_MS || 20_000);
+
+interface SocketEntry {
+  user: AuthenticatedUser;
+  connIndex: number;
+  ws: WebSocket;
+  receivedSeqs: Set<number>;
+}
+
+function percentile(values: number[], p: number): number {
+  if (values.length === 0) return 0;
+  const sorted = [...values].sort((a, b) => a - b);
+  const idx = Math.ceil((p / 100) * sorted.length) - 1;
+  return Math.round(sorted[Math.max(0, idx)]);
+}
+
+async function main() {
+  if (!WS_URL || !process.env.TABLE_NAME) {
+    console.error('Missing required environment variables: WS_URL and TABLE_NAME must be set.');
+    console.error(
+      'Also set USER_POOL_ID + USER_POOL_CLIENT_ID (or AUTH_TOKENS) to authenticate users.',
+    );
+    process.exit(1);
+  }
+
+  if (!WS_URL.startsWith('wss://') && !WS_URL.startsWith('ws://')) {
+    console.error(`Invalid WS_URL '${WS_URL}': must start with wss:// or ws://`);
+    process.exit(1);
+  }
+
+  const wsUrl = WS_URL;
+  const runId = randomUUID().slice(0, 8);
+  const roomId = `${BENCHMARK_ROOM_PREFIX}load-${runId}`;
+  const ownedUsernames = new Set<string>();
+  const sockets: SocketEntry[] = [];
+  let users: AuthenticatedUser[] = [];
+  let roomCreated = false;
+  let cleanupDone = false;
+
+  const teardown = async () => {
+    if (cleanupDone) return;
+    cleanupDone = true;
+    if (sockets.length > 0) {
+      console.log(`\nClosing ${sockets.length} WebSocket connections...`);
+      await closeSocketsSafely(sockets.map((s) => s.ws));
+      await verifyDisconnectCleanup(users.map((u) => u.userId));
+    }
+    if (roomCreated) {
+      await cleanupBenchmarkRoom(
+        roomId,
+        users.map((u) => u.userId),
+      );
+    }
+    if (ownedUsernames.size > 0) {
+      await cleanupCognitoBenchUsers(runId, ownedUsernames);
+    }
+  };
+
+  try {
+    console.log('\n1. Resolving authenticated users (controlled by MEMBER_COUNT)...');
+    users = await resolveDistinctUsers(runId, ownedUsernames);
+    const totalTargetConnections = users.length * LOAD_CONNECTIONS_PER_USER;
+
+    console.log('==========================================================');
+    console.log('Phase 14 Load Test');
+    console.log(`Target WS_URL:        ${wsUrl}`);
+    console.log(`Region / Table:       ${REGION} / ${process.env.TABLE_NAME}`);
+    console.log(
+      `Users x Conns/User:   ${users.length} x ${LOAD_CONNECTIONS_PER_USER} = ${totalTargetConnections} connections`,
+    );
+    console.log(
+      `Concurrent Senders:   ${LOAD_CONCURRENT_SENDERS} x ${LOAD_MESSAGES_PER_SENDER} msgs = ${LOAD_CONCURRENT_SENDERS * LOAD_MESSAGES_PER_SENDER} msgs`,
+    );
+    console.log(`Reconnect Sample:     ${LOAD_RECONNECT_COUNT} connections`);
+    console.log('==========================================================');
+
+    console.log(`2. Creating group room ${roomId}...`);
+    await createGroupRoom({
+      roomId,
+      name: `Load Test Room ${runId}`,
+      createdBy: users[0].userId,
+      members: users.map((u, idx) => ({
+        userId: u.userId,
+        role: idx === 0 ? 'ADMIN' : 'MEMBER',
+      })),
+    });
+    roomCreated = true;
+
+    // Phase A: Connect several hundred concurrent connections
+    console.log(
+      `\n3. Opening ${totalTargetConnections} WebSocket connections in batches of ${CONNECT_BATCH_SIZE}...`,
+    );
+    const connectLatencies: number[] = [];
+    let connectErrors = 0;
+
+    const tasks: Array<{ user: AuthenticatedUser; connIndex: number }> = [];
+    for (const user of users) {
+      for (let c = 0; c < LOAD_CONNECTIONS_PER_USER; c++) {
+        tasks.push({ user, connIndex: c });
+      }
+    }
+
+    const connectStart = Date.now();
+    for (let i = 0; i < tasks.length; i += CONNECT_BATCH_SIZE) {
+      const batch = tasks.slice(i, i + CONNECT_BATCH_SIZE);
+      const settled = await Promise.allSettled(
+        batch.map(async ({ user, connIndex }) => {
+          const t0 = Date.now();
+          const sep = wsUrl.includes('?') ? '&' : '?';
+          const ws = await connectSocket(
+            `${wsUrl}${sep}token=${encodeURIComponent(user.idToken)}`,
+            `${user.userId}#${connIndex}`,
+          );
+          connectLatencies.push(Date.now() - t0);
+          const entry: SocketEntry = {
+            user,
+            connIndex,
+            ws,
+            receivedSeqs: new Set<number>(),
+          };
+          ws.addEventListener('message', (ev) => {
+            try {
+              const data = JSON.parse(String(ev.data));
+              if (
+                data.action === 'message' &&
+                data.roomId === roomId &&
+                typeof data.sequenceNumber === 'number'
+              ) {
+                entry.receivedSeqs.add(data.sequenceNumber);
+              }
+            } catch {
+              // ignore non-JSON frames
+            }
+          });
+          return entry;
+        }),
+      );
+
+      for (const res of settled) {
+        if (res.status === 'fulfilled') {
+          sockets.push(res.value);
+        } else {
+          connectErrors++;
+        }
+      }
+    }
+    const connectTotalMs = Date.now() - connectStart;
+    console.log(
+      `   Connected ${sockets.length}/${totalTargetConnections} sockets in ${connectTotalMs}ms (errors=${connectErrors}, p50=${percentile(connectLatencies, 50)}ms, p95=${percentile(connectLatencies, 95)}ms)`,
+    );
+
+    if (sockets.length === 0) {
+      throw new Error('Zero WebSocket connections succeeded; aborting load test');
+    }
+
+    // Phase B: Concurrent message throughput & room fan-out
+    const senderSockets = sockets.slice(0, Math.min(LOAD_CONCURRENT_SENDERS, sockets.length));
+    const totalMessages = senderSockets.length * LOAD_MESSAGES_PER_SENDER;
+    console.log(
+      `\n4. Sending ${totalMessages} concurrent messages across ${senderSockets.length} senders...`,
+    );
+
+    const ackLatencies: number[] = [];
+    const deliveryLatencies: number[] = [];
+    let sendErrors = 0;
+    const ackSequences: number[] = [];
+
+    const sendWithAck = (entry: SocketEntry, messageId: string, body: string) =>
+      new Promise<void>((resolve, reject) => {
+        const sentAt = Date.now();
+        const timer = setTimeout(() => {
+          entry.ws.removeEventListener('message', onMsg);
+          reject(new Error(`ACK timeout for ${messageId}`));
+        }, ACK_TIMEOUT_MS);
+
+        const onMsg = (ev: MessageEvent) => {
+          try {
+            const frame = JSON.parse(String(ev.data));
+            if (frame.action === 'ack' && frame.messageId === messageId) {
+              clearTimeout(timer);
+              entry.ws.removeEventListener('message', onMsg);
+              ackLatencies.push(Date.now() - sentAt);
+              if (typeof frame.sequenceNumber === 'number') {
+                ackSequences.push(frame.sequenceNumber);
+              }
+              resolve();
+            }
+          } catch {
+            // ignore
+          }
+        };
+
+        entry.ws.addEventListener('message', onMsg);
+        entry.ws.send(
+          JSON.stringify({
+            action: 'sendMessage',
+            roomId,
+            messageId,
+            correlationId: `load-${messageId}`,
+            body,
+          }),
+        );
+      });
+
+    // Track delivery latency for one observer socket
+    const observer = sockets[sockets.length - 1];
+    const sendStartMap = new Map<string, number>();
+    observer.ws.addEventListener('message', (ev) => {
+      try {
+        const frame = JSON.parse(String(ev.data));
+        if (frame.action === 'message' && frame.messageId && sendStartMap.has(frame.messageId)) {
+          const started = sendStartMap.get(frame.messageId);
+          if (started !== undefined) {
+            deliveryLatencies.push(Date.now() - started);
+            sendStartMap.delete(frame.messageId);
+          }
+        }
+      } catch {
+        // ignore
+      }
+    });
+
+    const throughputStart = Date.now();
+    await Promise.all(
+      senderSockets.map(async (sender, sIdx) => {
+        for (let m = 0; m < LOAD_MESSAGES_PER_SENDER; m++) {
+          const msgId = randomUUID();
+          sendStartMap.set(msgId, Date.now());
+          try {
+            await sendWithAck(sender, msgId, `load-msg-${sIdx}-${m}`);
+          } catch {
+            sendErrors++;
+          }
+        }
+      }),
+    );
+    const throughputDurationMs = Date.now() - throughputStart;
+    const msgsPerSec = Number(
+      ((totalMessages - sendErrors) / (throughputDurationMs / 1000)).toFixed(2),
+    );
+    const deliveriesPerSec = Number((msgsPerSec * (sockets.length - 1)).toFixed(2));
+    const ddbQueriesPerMessage = 1 + 1 + users.length; // isMember + listRoomMembers + listUserConnections per member
+
+    console.log(
+      `   Throughput: ${msgsPerSec} msg/s (${deliveriesPerSec} deliveries/s), ACK p50=${percentile(ackLatencies, 50)}ms p95=${percentile(ackLatencies, 95)}ms, Delivery p50=${percentile(deliveryLatencies, 50)}ms p95=${percentile(deliveryLatencies, 95)}ms, errors=${sendErrors}`,
+    );
+
+    // Phase C: Reconnect & Resume recovery test
+    const reconnectTargetCount = Math.min(LOAD_RECONNECT_COUNT, sockets.length - 1);
+    const reconnectLatencies: number[] = [];
+    let resumeSuccessCount = 0;
+    let resumeErrors = 0;
+
+    if (reconnectTargetCount > 0) {
+      console.log(`\n5. Testing reconnect + resume across ${reconnectTargetCount} connections...`);
+      const lastSeqBeforeDisconnect = ackSequences.length > 0 ? Math.max(...ackSequences) : 0;
+      const toReconnect = sockets.slice(1, 1 + reconnectTargetCount);
+      await closeSocketsSafely(toReconnect.map((s) => s.ws));
+
+      // Send 3 missed messages while disconnected
+      const missedCount = 3;
+      for (let i = 0; i < missedCount; i++) {
+        await sendWithAck(senderSockets[0], randomUUID(), `missed-during-disconnect-${i}`);
+      }
+
+      const sep = wsUrl.includes('?') ? '&' : '?';
+      await Promise.all(
+        toReconnect.map(async (entry) => {
+          const t0 = Date.now();
+          try {
+            const newWs = await connectSocket(
+              `${wsUrl}${sep}token=${encodeURIComponent(entry.user.idToken)}`,
+              `${entry.user.userId}#reconnect-${entry.connIndex}`,
+            );
+            entry.ws = newWs;
+            await new Promise<void>((resolve, reject) => {
+              const timer = setTimeout(() => {
+                newWs.removeEventListener('message', onResume);
+                reject(new Error('Resume timeout'));
+              }, ACK_TIMEOUT_MS);
+
+              const onResume = (ev: MessageEvent) => {
+                try {
+                  const frame = JSON.parse(String(ev.data));
+                  if (frame.action === 'resumeAck' && Array.isArray(frame.rooms)) {
+                    clearTimeout(timer);
+                    newWs.removeEventListener('message', onResume);
+                    const roomRes = frame.rooms.find(
+                      (r: { roomId: string }) => r.roomId === roomId,
+                    );
+                    if (roomRes && roomRes.messages.length >= missedCount) {
+                      resumeSuccessCount++;
+                    } else {
+                      resumeErrors++;
+                    }
+                    reconnectLatencies.push(Date.now() - t0);
+                    resolve();
+                  }
+                } catch {
+                  // ignore
+                }
+              };
+              newWs.addEventListener('message', onResume);
+              newWs.send(
+                JSON.stringify({
+                  action: 'resume',
+                  rooms: [{ roomId, lastSequence: lastSeqBeforeDisconnect }],
+                  limitPerRoom: 50,
+                }),
+              );
+            });
+          } catch {
+            resumeErrors++;
+          }
+        }),
+      );
+      console.log(
+        `   Reconnect + Resume: ${resumeSuccessCount}/${reconnectTargetCount} recovered >= ${missedCount} missed messages (errors=${resumeErrors}, p50=${percentile(reconnectLatencies, 50)}ms, p95=${percentile(reconnectLatencies, 95)}ms)`,
+      );
+    }
+
+    const report = {
+      timestamp: new Date().toISOString(),
+      wsUrl,
+      region: REGION,
+      config: {
+        userCount: users.length,
+        connectionsPerUser: LOAD_CONNECTIONS_PER_USER,
+        targetConnections: totalTargetConnections,
+        concurrentSenders: senderSockets.length,
+        messagesPerSender: LOAD_MESSAGES_PER_SENDER,
+        reconnectSample: reconnectTargetCount,
+      },
+      results: {
+        connectionsOpened: sockets.length,
+        connectErrors,
+        connectDurationMs: connectTotalMs,
+        connectP50Ms: percentile(connectLatencies, 50),
+        connectP95Ms: percentile(connectLatencies, 95),
+        messagesAttempted: totalMessages,
+        sendErrors,
+        throughputMsgsPerSec: msgsPerSec,
+        fanoutDeliveriesPerSec: deliveriesPerSec,
+        ackP50Ms: percentile(ackLatencies, 50),
+        ackP95Ms: percentile(ackLatencies, 95),
+        deliveryP50Ms: percentile(deliveryLatencies, 50),
+        deliveryP95Ms: percentile(deliveryLatencies, 95),
+        estimatedDynamoDbQueriesPerMessage: ddbQueriesPerMessage,
+        resumeSuccessCount,
+        resumeErrors,
+        reconnectResumeP50Ms: percentile(reconnectLatencies, 50),
+        reconnectResumeP95Ms: percentile(reconnectLatencies, 95),
+      },
+    };
+
+    const reportPath = process.env.LOAD_REPORT_PATH || 'docs/load-test-report.json';
+    mkdirSync(dirname(reportPath), { recursive: true });
+    writeFileSync(reportPath, `${JSON.stringify(report, null, 2)}\n`, 'utf-8');
+    console.log(`\nReport written to ${reportPath}`);
+  } finally {
+    await teardown();
+  }
+}
+
+main().catch((err) => {
+  console.error('Load test failed:', err);
+  process.exit(1);
+});

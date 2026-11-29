@@ -76,7 +76,9 @@ npm install
 | `npm run test:integration` | Runs integration tests against DynamoDB Local (`DYNAMODB_ENDPOINT=http://localhost:8000`) |
 | `npm run lint` | Checks formatting and lint rules with Biome |
 | `npm run format` | Formats files with Biome |
-| `npm run benchmark:fanout` | Runs the live AWS multi-client fan-out benchmark |
+| `npm run lint:cfn` | Validates CloudFormation templates with `cfn-lint` (Docker) |
+| `npm run benchmark:fanout` | Runs the live AWS multi-client 50-member fan-out benchmark |
+| `npm run benchmark:load` | Runs the Phase 14 multi-connection load test (`WS_URL`, `TABLE_NAME`, Cognito env vars) |
 
 ### Running Local Integration Tests
 
@@ -85,6 +87,10 @@ docker compose up -d dynamodb-local
 $env:DYNAMODB_ENDPOINT="http://localhost:8000"
 npm run test:integration
 ```
+
+### Browser Demo Client
+
+Open [client/index.html](client/index.html) directly in any modern browser (no build step required), enter your deployed `wss://` WebSocket endpoint and a Cognito JWT token, and test live messaging, heartbeats, presence, sequence tracking, gap detection, and `resume` catch-up.
 
 ### Deployment
 
@@ -96,8 +102,36 @@ bash scripts/deploy/deploy.sh dev
 
 ---
 
+## Architecture & Design Tradeoffs
+
+### Core Technology Choices
+
+- **Why DynamoDB & Single-Table Design:** Access patterns are known upfront (room-centric message queries, user-to-connection lookups, user-to-room membership). Single-table design (`PK`, `SK`, plus one `GSI1` for inverted user ↔ room queries) gives predictable single-digit-millisecond reads, serverless scaling (`PAY_PER_REQUEST`), and zero cluster management.
+- **Why Not Redis Initially:** DynamoDB handles connections, presence counters, sequences, and message persistence in one datastore, avoiding VPC peering, NAT costs, and dual-write consistency bugs. Redis is only warranted if sub-millisecond ephemeral presence/pub-sub at much higher connection fan-out becomes a bottleneck.
+- **Why API Gateway WebSocket + Lambda:** Native bidirectional WebSocket push without maintaining long-lived EC2/ECS socket servers; Lambda scales per event and integrates directly with Cognito, DynamoDB, SQS, and CloudWatch.
+
+### Data & Consistency Decisions
+
+- **Room-Based 1:1 Conversations:** Direct chats use deterministic room IDs (`SHA-256(min(userA, userB) + "#" + max(userA, userB))`), unifying 1:1 and group rooms under one schema, sequence counter, authorization check, and history API.
+- **Zero-Padded Sort Keys:** Messages use `SK = MSG#<10-digit-zero-padded-seq>` because DynamoDB sorts strings lexically (`MSG#10` would sort before `MSG#2` without zero-padding).
+- **Optimistic Concurrency & `TransactWriteItems`:** Concurrent writers allocate per-room sequence numbers safely and atomically commit the sequence update, `MSG#` item, and `IDEM#<clientMessageId>` idempotency record in a single transaction.
+- **Delivery & Ordering Guarantees:**
+  - **At-least-once delivery** with idempotent persistence (`clientMessageId`).
+  - **Sequence ordering ≠ network arrival ordering:** Server-assigned `sequenceNumber` defines canonical room order; the client (`RoomSequenceTracker` in [client/room-sync.ts](client/room-sync.ts)) buffers out-of-order frames, detects gaps, and recovers missed messages via `resume`.
+- **Presence & TTL:** `lastHeartbeat` is the source of truth for active connections. DynamoDB `ttl` is strictly background garbage collection, never presence state. The EventBridge sweeper scan is acceptable at initial project scale and avoids maintaining a separate active-connection time-bucket index until scale requires it.
+
+### Fan-Out Scaling & AWS Limits
+
+- **Members → Connections Fan-Out:** `sendMessage` queries room members (`GSI1`) and resolves each member's connections (`1 + N` DynamoDB queries, bounded at `10` concurrent queries), then pushes via Management API (`25` concurrent sends). In Phase 9 live AWS benchmarks (50 members, 100 rounds), this achieved **100% delivery (4,900/4,900 frames)** with `2,016 ms` p50 / `2,914 ms` p95 all-recipient E2E latency. For very large rooms (hundreds/thousands of members), maintaining per-room connection projections or offloading fan-out workers would reduce per-message read amplification.
+- **AWS Service Limits & Cost Profile:**
+  - **API Gateway WebSocket:** 2-hour max connection duration (clients proactively reconnect at 110 min), 10-minute idle timeout (mitigated by 30s heartbeats), default 500 req/s Management API rate limit (mitigated by bounded concurrency `25`, 429 jittered backoff, and SQS retry queue).
+  - **DynamoDB / Lambda / SQS / CloudWatch:** Serverless pay-per-use (`PAY_PER_REQUEST` DynamoDB, Lambda invocations/duration, SQS requests, CloudWatch logs/metrics). X-Ray active tracing is enabled in `prod` (`Active`) and disabled in `dev` (`PassThrough`) to avoid unnecessary dev tracing costs.
+
+---
+
 ## Documentation
 
+- [System Architecture](docs/architecture.md)
 - [Project Structure](docs/project-structure.md)
 - [Single-Table DynamoDB Key Schema](docs/dynamodb-keys.md)
 - [Room Fan-Out Architecture & Benchmarks](docs/fanout-benchmarks.md) (`50`-member AWS `p50`/`p95` results)
