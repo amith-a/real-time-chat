@@ -26,12 +26,21 @@ flowchart LR
 
     subgraph ComputeLayer["2. Serverless Compute (Lambda)"]
         direction TB
-        WSLambda["<b>WebSocket Handlers</b><br/>\$connect • $disconnect • $default • sendMessage"]:::computeBox
+        WSLambda["<b>WebSocket Handlers</b><br/>\$connect • $disconnect • $default<br/>sendMessage • heartbeat • typing • resume"]:::computeBox
         HTTPLambda["<b>REST Handlers</b><br/>Users • Rooms & Membership • History API"]:::computeBox
+        AsyncLambda["<b>Async &amp; Scheduled Workers</b><br/>Presence Sweeper • FanoutRetry • FanoutReplay"]:::computeBox
     end
 
-    subgraph DataLayer["3. Single-Table Persistence"]
-        DDB[("<b>Amazon DynamoDB</b><br/>Single-Table + GSI1<br/><i>Optimistic Sequences & Idempotency</i>")]:::dbBox
+    subgraph AsyncLayer["3. Async Reliability &amp; Scheduling"]
+        direction TB
+        SQS["<b>Amazon SQS + DLQ</b><br/>Delivery &amp; Lookup Retries"]:::edgeBox
+        EB["<b>Amazon EventBridge</b><br/>1-min Presence Sweeper"]:::edgeBox
+    end
+
+    subgraph DataLayer["4. Persistence &amp; Observability"]
+        direction TB
+        DDB[("<b>Amazon DynamoDB</b><br/>Single-Table + GSI1<br/><i>Optimistic Sequences &amp; Idempotency</i>")]:::dbBox
+        Obs["<b>CloudWatch + X-Ray</b><br/>Structured Logs • EMF Metrics • Alarms"]:::authBox
     end
 
     Clients <== "WSS / Fan-Out Push" ==> WS
@@ -43,15 +52,21 @@ flowchart LR
 
     WSLambda <--> DDB
     HTTPLambda <--> DDB
+    WSLambda -- "Failed / Lookup Retries" --> SQS
+    SQS --> AsyncLambda
+    EB --> AsyncLambda
+    AsyncLambda <--> DDB
+    AsyncLambda -- "Retry Push" --> WS
+    WSLambda & HTTPLambda & AsyncLambda -. "Logs / Metrics / Traces" .-> Obs
 ```
 
 ### Key Capabilities
 
-- **Authentication:** Cognito JWT validation via Lambda Request Authorizer (`token` query parameter or `Authorization` header).
-- **Connection & Presence:** Atomic `$connect` registration with presence counter, `CONN#<id>/OWNER` reverse lookup for `$disconnect`, and heartbeat tracking.
-- **Rooms & Messaging:** Direct and group rooms with monotonic per-room sequence numbers, client idempotency keys, and paginated message history (`GET /rooms/{roomId}/messages`).
-- **Bounded Fan-Out:** Parallel DynamoDB lookups (`pMap`, 10) and WebSocket deliveries (`pMapSettled`, 25) with 429 jittered retry and 410 stale pruning.
-- **Infrastructure as Code:** CloudFormation templates (`infra/`) for Cognito, DynamoDB, API Gateway (HTTP + WebSocket), and Lambdas.
+- **Authentication:** Cognito JWT validation via Lambda Request Authorizer (`token` query parameter or `Authorization` header) and HTTP JWT Authorizer.
+- **Connection & Presence:** Atomic `$connect` registration with presence counter, `CONN#<id>/OWNER` reverse lookup for `$disconnect`, `heartbeat` tracking (`lastHeartbeat`), and EventBridge-scheduled stale connection sweeping.
+- **Rooms & Messaging:** Direct and group rooms with monotonic per-room sequence numbers, client idempotency keys, `typing` indicators, `resume` catch-up recovery, and paginated message history (`GET /rooms/{roomId}/messages`).
+- **Bounded Fan-Out & SQS Retries:** Parallel DynamoDB lookups (`pMapSettled`, 10) and WebSocket deliveries (`pMapSettled`, 25) with 429 jittered retry, 410 stale pruning, and SQS + DLQ retries for both delivery and recipient-lookup failures.
+- **Observability & IaC:** CloudFormation nested stacks (`infra/`) with GitHub Actions CI/CD (OIDC), structured JSON logging (`correlationId`, PII sanitization), CloudWatch EMF metrics/dashboard/alarms, and X-Ray tracing (`PassThrough` in `dev`, `Active` in `prod`).
 
 ---
 
@@ -78,7 +93,7 @@ npm install
 | `npm run format` | Formats files with Biome |
 | `npm run lint:cfn` | Validates CloudFormation templates with `cfn-lint` (Docker) |
 | `npm run benchmark:fanout` | Runs the live AWS multi-client 50-member fan-out benchmark |
-| `npm run benchmark:load` | Runs the Phase 14 multi-connection load test (`WS_URL`, `TABLE_NAME`, Cognito env vars) |
+| `npm run benchmark:load` | Runs the multi-connection WebSocket load test (`WS_URL`, `TABLE_NAME`, Cognito env vars) |
 
 ### Running Local Integration Tests
 
@@ -122,7 +137,7 @@ bash scripts/deploy/deploy.sh dev
 
 ### Fan-Out Scaling & AWS Limits
 
-- **Members → Connections Fan-Out:** `sendMessage` queries room members (`GSI1`) and resolves each member's connections (`1 + N` DynamoDB queries, bounded at `10` concurrent queries), then pushes via Management API (`25` concurrent sends). In Phase 9 live AWS benchmarks (50 members, 100 rounds), this achieved **100% delivery (4,900/4,900 frames)** with `2,016 ms` p50 / `2,914 ms` p95 all-recipient E2E latency. For very large rooms (hundreds/thousands of members), maintaining per-room connection projections or offloading fan-out workers would reduce per-message read amplification.
+- **Members → Connections Fan-Out:** `sendMessage` queries room members (`GSI1`) and resolves each member's connections (`1 + N` DynamoDB queries, bounded at `10` concurrent queries), then pushes via Management API (`25` concurrent sends). In live AWS benchmarks (50 members, 100 rounds), this achieved **100% delivery (4,900/4,900 frames)** with `2,016 ms` p50 / `2,914 ms` p95 all-recipient E2E latency. For very large rooms (hundreds/thousands of members), maintaining per-room connection projections or offloading fan-out workers would reduce per-message read amplification.
 - **AWS Service Limits & Cost Profile:**
   - **API Gateway WebSocket:** 2-hour max connection duration (clients proactively reconnect at 110 min), 10-minute idle timeout (mitigated by 30s heartbeats), default 500 req/s Management API rate limit (mitigated by bounded concurrency `25`, 429 jittered backoff, and SQS retry queue).
   - **DynamoDB / Lambda / SQS / CloudWatch:** Serverless pay-per-use (`PAY_PER_REQUEST` DynamoDB, Lambda invocations/duration, SQS requests, CloudWatch logs/metrics). X-Ray active tracing is enabled in `prod` (`Active`) and disabled in `dev` (`PassThrough`) to avoid unnecessary dev tracing costs.

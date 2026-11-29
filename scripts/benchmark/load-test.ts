@@ -77,7 +77,7 @@ async function main() {
     const totalTargetConnections = users.length * LOAD_CONNECTIONS_PER_USER;
 
     console.log('==========================================================');
-    console.log('Phase 14 Load Test');
+    console.log('Load Test');
     console.log(`Target WS_URL:        ${wsUrl}`);
     console.log(`Region / Table:       ${REGION} / ${process.env.TABLE_NAME}`);
     console.log(
