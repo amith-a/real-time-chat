@@ -345,6 +345,18 @@ Resources:
                 Resource:
                   - !Sub "arn:${AWS::Partition}:events:*:${AWS::AccountId}:rule/realtime-chat-*"
 
+              # 12. CloudWatch Dashboards and Alarms for observability
+              - Sid: CloudWatchObservability
+                Effect: Allow
+                Action:
+                  - cloudwatch:PutDashboard
+                  - cloudwatch:DeleteDashboards
+                  - cloudwatch:GetDashboard
+                  - cloudwatch:PutMetricAlarm
+                  - cloudwatch:DeleteAlarms
+                  - cloudwatch:DescribeAlarms
+                Resource: "*"
+
 Outputs:
   RoleArn:
     Description: ARN of the GitHub Actions deployment role (use as role-to-assume in the workflow)

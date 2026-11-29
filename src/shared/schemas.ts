@@ -16,6 +16,7 @@ export const sendMessageSchema = z
       .min(1, 'body cannot be empty')
       .max(4096, 'body must not exceed 4096 characters'),
     messageType: z.enum(['TEXT', 'IMAGE', 'FILE']).default('TEXT'),
+    correlationId: z.string().trim().min(1).max(128).optional(),
   })
   .refine((data) => Boolean(data.recipientUserId || data.roomId), {
     message: 'Either recipientUserId or roomId must be provided',
@@ -37,6 +38,7 @@ export interface MessageDeliveryPayload {
   body: string;
   messageType: 'TEXT' | 'IMAGE' | 'FILE';
   createdAt: string;
+  correlationId?: string;
 }
 
 export interface MessageAckPayload {
@@ -46,6 +48,7 @@ export interface MessageAckPayload {
   sequenceNumber: number;
   createdAt: string;
   isDuplicate: boolean;
+  correlationId?: string;
 }
 
 export const heartbeatSchema = z.object({

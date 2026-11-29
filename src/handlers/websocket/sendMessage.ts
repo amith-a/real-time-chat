@@ -18,7 +18,9 @@ import {
   checkConnectionRateLimit,
   DEFAULT_DYNAMODB_CONCURRENCY,
   DEFAULT_GATEWAY_CONCURRENCY,
+  emitEmfMetrics,
   enqueueFanoutRetries,
+  extractWebSocketCorrelationId,
   type FanoutRetryMessage,
   ForbiddenError,
   formatResponse,
@@ -42,7 +44,9 @@ export const handler: APIGatewayProxyWebsocketHandlerV2 = async (
   event: APIGatewayProxyWebsocketEventV2,
   context?: Context,
 ): Promise<APIGatewayProxyResultV2> => {
-  const log = logger.withContext({
+  let correlationId = extractWebSocketCorrelationId(event);
+  let log = logger.withContext({
+    correlationId,
     connectionId: event.requestContext?.connectionId,
     routeKey: event.requestContext?.routeKey || 'sendMessage',
   });
@@ -74,7 +78,13 @@ export const handler: APIGatewayProxyWebsocketHandlerV2 = async (
       roomId: rawRoomId,
       body,
       messageType,
+      correlationId: payloadCorrelationId,
     }: SendMessageInput = parseResult.data;
+
+    if (payloadCorrelationId) {
+      correlationId = extractWebSocketCorrelationId(event, payloadCorrelationId);
+      log = log.withContext({ correlationId });
+    }
 
     let targetRoomId: string;
     const startTime = Date.now();
@@ -191,6 +201,7 @@ export const handler: APIGatewayProxyWebsocketHandlerV2 = async (
             body,
             messageType: result.message?.messageType ?? messageType,
             createdAt: result.createdAt,
+            ...(payloadCorrelationId && { correlationId }),
           };
 
           const rawTimeoutBuffer = Number(
@@ -217,6 +228,7 @@ export const handler: APIGatewayProxyWebsocketHandlerV2 = async (
             sequenceNumber: result.sequenceNumber,
             failedAt: new Date().toISOString(),
             reason,
+            correlationId,
           });
 
           if (isNearTimeout) {
@@ -347,7 +359,23 @@ export const handler: APIGatewayProxyWebsocketHandlerV2 = async (
       sequenceNumber: result.sequenceNumber,
       createdAt: result.createdAt,
       isDuplicate: result.duplicate,
+      ...(payloadCorrelationId && { correlationId }),
     };
+
+    emitEmfMetrics({
+      metrics: [
+        { name: 'MessagesSent', unit: 'Count', value: result.duplicate ? 0 : 1 },
+        { name: 'FanoutDeliveryErrors', unit: 'Count', value: errorCount },
+      ],
+      dimensions: { Service: 'real-time-chat' },
+      properties: {
+        correlationId,
+        roomId: targetRoomId,
+        sequenceNumber: result.sequenceNumber,
+        queuedRetryCount,
+        unrecoveredRetryCount,
+      },
+    });
 
     log.info('Message processed successfully', {
       senderId,

@@ -4,6 +4,21 @@
  */
 
 export type LogLevel = 'DEBUG' | 'INFO' | 'WARN' | 'ERROR';
+export type ConfiguredLogLevel = LogLevel | 'SILENT';
+
+const LOG_LEVEL_PRIORITY: Record<ConfiguredLogLevel, number> = {
+  DEBUG: 0,
+  INFO: 1,
+  WARN: 2,
+  ERROR: 3,
+  SILENT: 4,
+};
+
+function shouldLog(level: LogLevel): boolean {
+  const configured = (process.env.LOG_LEVEL ?? 'INFO').toUpperCase() as ConfiguredLogLevel;
+  const threshold = LOG_LEVEL_PRIORITY[configured] ?? LOG_LEVEL_PRIORITY.INFO;
+  return LOG_LEVEL_PRIORITY[level] >= threshold;
+}
 
 const SENSITIVE_KEY_REGEX = /token|secret|password|authorization|api[-_]?key|cookie|credential/i;
 
@@ -111,6 +126,10 @@ export class Logger {
       ...this.boundContext,
       ...(context || {}),
     };
+    const traceId = process.env._X_AMZN_TRACE_ID?.trim();
+    if (traceId && !('traceId' in mergedContext)) {
+      mergedContext.traceId = traceId;
+    }
 
     const entry: LogEntry = {
       timestamp: new Date().toISOString(),
@@ -136,21 +155,27 @@ export class Logger {
   }
 
   public debug(message: string, context?: Record<string, unknown>): void {
-    if (process.env.LOG_LEVEL === 'DEBUG') {
+    if (shouldLog('DEBUG')) {
       this.write('DEBUG', message, context);
     }
   }
 
   public info(message: string, context?: Record<string, unknown>): void {
-    this.write('INFO', message, context);
+    if (shouldLog('INFO')) {
+      this.write('INFO', message, context);
+    }
   }
 
   public warn(message: string, context?: Record<string, unknown>): void {
-    this.write('WARN', message, context);
+    if (shouldLog('WARN')) {
+      this.write('WARN', message, context);
+    }
   }
 
   public error(message: string, err?: Error, context?: Record<string, unknown>): void {
-    this.write('ERROR', message, context, err);
+    if (shouldLog('ERROR')) {
+      this.write('ERROR', message, context, err);
+    }
   }
 }
 

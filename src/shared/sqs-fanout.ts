@@ -26,12 +26,14 @@ export const fanoutRetryMessageSchema = z.object({
     body: z.string(),
     messageType: z.enum(['TEXT', 'IMAGE', 'FILE']),
     createdAt: z.string().min(1),
+    correlationId: z.string().optional(),
   }),
   roomId: z.string().min(1),
   messageId: z.string().min(1),
   sequenceNumber: z.number().int().min(1),
   failedAt: z.string().min(1),
   reason: z.string().optional(),
+  correlationId: z.string().optional(),
 });
 
 export interface FanoutRetryMessage {
@@ -44,6 +46,7 @@ export interface FanoutRetryMessage {
   sequenceNumber: number;
   failedAt: string;
   reason?: string;
+  correlationId?: string;
 }
 
 export interface EnqueueFanoutRetriesResult {
@@ -137,6 +140,9 @@ export async function enqueueFanoutRetries(
             MessageAttributes: {
               roomId: { DataType: 'String', StringValue: entry.item.roomId },
               messageId: { DataType: 'String', StringValue: entry.item.messageId },
+              ...(entry.item.correlationId && {
+                correlationId: { DataType: 'String', StringValue: entry.item.correlationId },
+              }),
             },
           })),
         }),

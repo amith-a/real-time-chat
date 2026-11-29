@@ -107,6 +107,25 @@ Resources:
     DeletionPolicy: Delete
     UpdateReplacePolicy: Delete
 
+  ObservabilityStack:
+    Type: AWS::CloudFormation::Stack
+    Properties:
+      TemplateURL: !Sub "https://${ArtifactBucketName}.s3.${AWS::Region}.${AWS::URLSuffix}/templates/observability.yaml"
+      Parameters:
+        Environment: !Ref Environment
+        ParentStackName: !Ref "AWS::StackName"
+        WebSocketApiId: !GetAtt WebSocketStack.Outputs.WebSocketApiId
+        ConnectFunctionName: !GetAtt WebSocketStack.Outputs.ConnectFunctionName
+        SendMessageFunctionName: !GetAtt WebSocketStack.Outputs.SendMessageFunctionName
+        ResumeFunctionName: !GetAtt WebSocketStack.Outputs.ResumeFunctionName
+        FanoutRetryFunctionName: !GetAtt WebSocketStack.Outputs.FanoutRetryFunctionName
+        MessagesFunctionName: !GetAtt HttpStack.Outputs.MessagesFunctionName
+        RoomsFunctionName: !GetAtt HttpStack.Outputs.RoomsFunctionName
+        FanoutRetryQueueName: !GetAtt WebSocketStack.Outputs.FanoutRetryQueueName
+        FanoutRetryDLQName: !GetAtt WebSocketStack.Outputs.FanoutRetryDLQName
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+
 Outputs:
   WebSocketApiId:
     Description: WebSocket API ID
@@ -147,3 +166,15 @@ Outputs:
   RoomsFunctionArn:
     Description: ARN of the Rooms HTTP Lambda Function
     Value: !GetAtt HttpStack.Outputs.RoomsFunctionArn
+
+  ObservabilityDashboardName:
+    Description: CloudWatch Observability Dashboard Name
+    Value: !GetAtt ObservabilityStack.Outputs.DashboardName
+
+  SendMessageErrorAlarmName:
+    Description: SendMessage Lambda Error Alarm Name
+    Value: !GetAtt ObservabilityStack.Outputs.SendMessageErrorAlarmName
+
+  FanoutDlqAlarmName:
+    Description: Fan-out DLQ Depth Alarm Name
+    Value: !GetAtt ObservabilityStack.Outputs.FanoutDlqAlarmName

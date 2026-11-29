@@ -96,6 +96,11 @@ Resources:
             Resource:
               - !GetAtt UsersLogGroup.Arn
               - !Sub "${UsersLogGroup.Arn}:*"
+          - Effect: Allow
+            Action:
+              - xray:PutTraceSegments
+              - xray:PutTelemetryRecords
+            Resource: "*"
 
   UsersDynamoDBPolicy:
     Type: AWS::IAM::ManagedPolicy
@@ -123,6 +128,8 @@ Resources:
     Properties:
       FunctionName: !Sub "${ParentStackName}-users"
       Runtime: nodejs22.x
+      TracingConfig:
+        Mode: Active
       Handler: users.handler
       Timeout: 10
       Role: !GetAtt UsersExecutionRole.Arn
@@ -220,6 +227,11 @@ Resources:
             Resource:
               - !GetAtt MessagesLogGroup.Arn
               - !Sub "${MessagesLogGroup.Arn}:*"
+          - Effect: Allow
+            Action:
+              - xray:PutTraceSegments
+              - xray:PutTelemetryRecords
+            Resource: "*"
 
   MessagesDynamoDBPolicy:
     Type: AWS::IAM::ManagedPolicy
@@ -247,6 +259,8 @@ Resources:
     Properties:
       FunctionName: !Sub "${ParentStackName}-messages"
       Runtime: nodejs22.x
+      TracingConfig:
+        Mode: Active
       Handler: messages.handler
       Timeout: 10
       Role: !GetAtt MessagesExecutionRole.Arn
@@ -326,6 +340,11 @@ Resources:
             Resource:
               - !GetAtt RoomsLogGroup.Arn
               - !Sub "${RoomsLogGroup.Arn}:*"
+          - Effect: Allow
+            Action:
+              - xray:PutTraceSegments
+              - xray:PutTelemetryRecords
+            Resource: "*"
 
   RoomsDynamoDBPolicy:
     Type: AWS::IAM::ManagedPolicy
@@ -357,6 +376,8 @@ Resources:
     Properties:
       FunctionName: !Sub "${ParentStackName}-rooms"
       Runtime: nodejs22.x
+      TracingConfig:
+        Mode: Active
       Handler: rooms.handler
       Timeout: 10
       Role: !GetAtt RoomsExecutionRole.Arn
@@ -461,3 +482,11 @@ Outputs:
   RoomsFunctionArn:
     Description: ARN of the Rooms HTTP Lambda Function
     Value: !GetAtt RoomsFunction.Arn
+
+  MessagesFunctionName:
+    Description: Name of the Messages HTTP Lambda Function
+    Value: !Ref MessagesFunction
+
+  RoomsFunctionName:
+    Description: Name of the Rooms HTTP Lambda Function
+    Value: !Ref RoomsFunction

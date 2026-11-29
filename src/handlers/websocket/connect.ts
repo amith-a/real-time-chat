@@ -2,6 +2,8 @@ import type { APIGatewayProxyWebsocketHandlerV2 } from 'aws-lambda';
 import { ensureUserProfile, registerConnection } from '../../repositories';
 import {
   broadcastPresenceChange,
+  emitEmfMetrics,
+  extractWebSocketCorrelationId,
   formatResponse,
   getAuthenticatedUser,
   getWebSocketContext,
@@ -10,7 +12,9 @@ import {
 } from '../../shared';
 
 export const handler: APIGatewayProxyWebsocketHandlerV2 = async (event) => {
+  const correlationId = extractWebSocketCorrelationId(event);
   const log = logger.withContext({
+    correlationId,
     connectionId: event.requestContext?.connectionId,
     routeKey: '$connect',
   });
@@ -55,6 +59,12 @@ export const handler: APIGatewayProxyWebsocketHandlerV2 = async (event) => {
     log.info('WebSocket client connected', {
       userId,
       duplicate: !result.registered,
+    });
+
+    emitEmfMetrics({
+      metrics: [{ name: 'ConnectionEvents', unit: 'Count', value: 1 }],
+      dimensions: { Service: 'real-time-chat', Event: 'connect' },
+      properties: { correlationId, userId, duplicate: !result.registered },
     });
 
     return formatResponse(200, 'Connected');

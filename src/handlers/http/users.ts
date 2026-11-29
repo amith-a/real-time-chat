@@ -2,6 +2,7 @@ import type { APIGatewayProxyHandlerV2 } from 'aws-lambda';
 import { getUserProfile, searchUsers, type UserProfileItem } from '../../repositories';
 import {
   BadRequestError,
+  extractHttpCorrelationId,
   formatHttpResponse,
   getHttpAuthenticatedUser,
   type HttpAuthUser,
@@ -106,6 +107,7 @@ export function encodeCursor(key?: Record<string, unknown>): string | undefined 
 
 export const handler: APIGatewayProxyHandlerV2 = async (event) => {
   const log = logger.withContext({
+    correlationId: extractHttpCorrelationId(event),
     path: event.rawPath,
     method: event.requestContext.http.method,
     requestId: event.requestContext.requestId,

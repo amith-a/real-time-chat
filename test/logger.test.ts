@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { sanitize } from '../src/shared';
+import { Logger, sanitize } from '../src/shared';
 
 describe('sanitize', () => {
   it('redacts sensitive object keys', () => {
@@ -83,5 +83,54 @@ describe('sanitize', () => {
     expect(sanitize('wss://example.com/dev?authorization=Secret456')).toBe(
       'wss://example.com/dev?authorization=[REDACTED]',
     );
+  });
+
+  it('filters log output according to LOG_LEVEL threshold', () => {
+    const origLevel = process.env.LOG_LEVEL;
+    const origStdout = process.stdout.write;
+    const origStderr = process.stderr.write;
+    const stdoutMessages: string[] = [];
+    const stderrMessages: string[] = [];
+
+    process.stdout.write = ((chunk: unknown) => {
+      stdoutMessages.push(String(chunk));
+      return true;
+    }) as typeof process.stdout.write;
+    process.stderr.write = ((chunk: unknown) => {
+      stderrMessages.push(String(chunk));
+      return true;
+    }) as typeof process.stderr.write;
+
+    try {
+      const log = new Logger();
+      process.env.LOG_LEVEL = 'WARN';
+      log.debug('d1');
+      log.info('i1');
+      log.warn('w1');
+      log.error('e1');
+
+      expect(stdoutMessages).toHaveLength(1);
+      expect(JSON.parse(stdoutMessages[0]).level).toBe('WARN');
+      expect(stderrMessages).toHaveLength(1);
+      expect(JSON.parse(stderrMessages[0]).level).toBe('ERROR');
+
+      stdoutMessages.length = 0;
+      stderrMessages.length = 0;
+      process.env.LOG_LEVEL = 'SILENT';
+      log.debug('d2');
+      log.info('i2');
+      log.warn('w2');
+      log.error('e2');
+      expect(stdoutMessages).toHaveLength(0);
+      expect(stderrMessages).toHaveLength(0);
+    } finally {
+      process.stdout.write = origStdout;
+      process.stderr.write = origStderr;
+      if (origLevel === undefined) {
+        delete process.env.LOG_LEVEL;
+      } else {
+        process.env.LOG_LEVEL = origLevel;
+      }
+    }
   });
 });

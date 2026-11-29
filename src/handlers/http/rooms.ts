@@ -14,6 +14,7 @@ import {
 } from '../../repositories';
 import {
   BadRequestError,
+  extractHttpCorrelationId,
   ForbiddenError,
   formatHttpResponse,
   getHttpAuthenticatedUser,
@@ -126,6 +127,7 @@ interface AddMemberBody {
 
 export const handler: APIGatewayProxyHandlerV2 = async (event) => {
   const log = logger.withContext({
+    correlationId: extractHttpCorrelationId(event),
     path: event.rawPath,
     method: event.requestContext.http.method,
     requestId: event.requestContext.requestId,

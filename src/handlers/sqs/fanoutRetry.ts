@@ -39,6 +39,17 @@ export const handler = async (event: SQSEvent): Promise<SQSBatchResponse> => {
     }
 
     const item: FanoutRetryMessage = validation.data;
+    const correlationId =
+      item.correlationId ??
+      record.messageAttributes?.correlationId?.stringValue ??
+      record.messageId;
+    const log = logger.withContext({
+      correlationId,
+      sqsMessageId: record.messageId,
+      connectionId: item.connectionId,
+      roomId: item.roomId,
+      messageId: item.messageId,
+    });
 
     try {
       const delivered = await postToConnection({
@@ -48,11 +59,7 @@ export const handler = async (event: SQSEvent): Promise<SQSBatchResponse> => {
         endpoint: item.endpoint,
       });
 
-      logger.info('Processed fan-out retry record', {
-        sqsMessageId: record.messageId,
-        connectionId: item.connectionId,
-        roomId: item.roomId,
-        messageId: item.messageId,
+      log.info('Processed fan-out retry record', {
         sequenceNumber: item.sequenceNumber,
         delivered,
       });
@@ -68,19 +75,14 @@ export const handler = async (event: SQSEvent): Promise<SQSBatchResponse> => {
             visibilityTimeoutSeconds: backoffSeconds,
           });
         } catch (visError) {
-          logger.warn('Failed to update SQS visibility timeout for exponential backoff', {
-            sqsMessageId: record.messageId,
+          log.warn('Failed to update SQS visibility timeout for exponential backoff', {
             backoffSeconds,
             error: visError instanceof Error ? visError.message : String(visError),
           });
         }
       }
 
-      logger.warn('Fan-out retry failed; scheduling SQS retry with exponential backoff', {
-        sqsMessageId: record.messageId,
-        connectionId: item.connectionId,
-        roomId: item.roomId,
-        messageId: item.messageId,
+      log.warn('Fan-out retry failed; scheduling SQS retry with exponential backoff', {
         receiveCount,
         backoffSeconds,
         error: error instanceof Error ? error.message : String(error),

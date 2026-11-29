@@ -2,6 +2,8 @@ import type { APIGatewayProxyWebsocketHandlerV2 } from 'aws-lambda';
 import { getConnectionOwner, getPresence, removeConnection } from '../../repositories';
 import {
   broadcastPresenceChange,
+  emitEmfMetrics,
+  extractWebSocketCorrelationId,
   formatResponse,
   getWebSocketContext,
   handleError,
@@ -9,7 +11,9 @@ import {
 } from '../../shared';
 
 export const handler: APIGatewayProxyWebsocketHandlerV2 = async (event) => {
+  const correlationId = extractWebSocketCorrelationId(event);
   const log = logger.withContext({
+    correlationId,
     connectionId: event.requestContext.connectionId,
     routeKey: '$disconnect',
   });
@@ -58,6 +62,12 @@ export const handler: APIGatewayProxyWebsocketHandlerV2 = async (event) => {
         );
       }
     }
+
+    emitEmfMetrics({
+      metrics: [{ name: 'ConnectionEvents', unit: 'Count', value: 1 }],
+      dimensions: { Service: 'real-time-chat', Event: 'disconnect' },
+      properties: { correlationId },
+    });
 
     return formatResponse(200, 'Disconnected');
   } catch (error) {

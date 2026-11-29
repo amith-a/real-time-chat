@@ -163,6 +163,11 @@ Resources:
             Resource:
               - !GetAtt AuthorizerLogGroup.Arn
               - !Sub "${AuthorizerLogGroup.Arn}:*"
+          - Effect: Allow
+            Action:
+              - xray:PutTraceSegments
+              - xray:PutTelemetryRecords
+            Resource: "*"
 
   AuthorizerFunction:
     Type: AWS::Lambda::Function
@@ -172,6 +177,8 @@ Resources:
     Properties:
       FunctionName: !Sub "${ParentStackName}-authorizer"
       Runtime: nodejs22.x
+      TracingConfig:
+        Mode: Active
       Handler: authorizer.handler
       Timeout: 10
       Role: !GetAtt AuthorizerExecutionRole.Arn
@@ -228,6 +235,11 @@ Resources:
             Resource:
               - !GetAtt ConnectLogGroup.Arn
               - !Sub "${ConnectLogGroup.Arn}:*"
+          - Effect: Allow
+            Action:
+              - xray:PutTraceSegments
+              - xray:PutTelemetryRecords
+            Resource: "*"
 
   ConnectDynamoDBPolicy:
     Type: AWS::IAM::ManagedPolicy
@@ -274,6 +286,8 @@ Resources:
     Properties:
       FunctionName: !Sub "${ParentStackName}-connect"
       Runtime: nodejs22.x
+      TracingConfig:
+        Mode: Active
       Handler: connect.handler
       Timeout: 10
       Role: !GetAtt ConnectExecutionRole.Arn
@@ -357,6 +371,11 @@ Resources:
             Resource:
               - !GetAtt DisconnectLogGroup.Arn
               - !Sub "${DisconnectLogGroup.Arn}:*"
+          - Effect: Allow
+            Action:
+              - xray:PutTraceSegments
+              - xray:PutTelemetryRecords
+            Resource: "*"
 
   DisconnectDynamoDBPolicy:
     Type: AWS::IAM::ManagedPolicy
@@ -402,6 +421,8 @@ Resources:
     Properties:
       FunctionName: !Sub "${ParentStackName}-disconnect"
       Runtime: nodejs22.x
+      TracingConfig:
+        Mode: Active
       Handler: disconnect.handler
       Timeout: 10
       Role: !GetAtt DisconnectExecutionRole.Arn
@@ -484,6 +505,11 @@ Resources:
             Resource:
               - !GetAtt DefaultLogGroup.Arn
               - !Sub "${DefaultLogGroup.Arn}:*"
+          - Effect: Allow
+            Action:
+              - xray:PutTraceSegments
+              - xray:PutTelemetryRecords
+            Resource: "*"
 
   DefaultDynamoDBPolicy:
     Type: AWS::IAM::ManagedPolicy
@@ -530,6 +556,8 @@ Resources:
     Properties:
       FunctionName: !Sub "${ParentStackName}-default"
       Runtime: nodejs22.x
+      TracingConfig:
+        Mode: Active
       Handler: default.handler
       Timeout: 20
       Role: !GetAtt DefaultExecutionRole.Arn
@@ -612,6 +640,11 @@ Resources:
             Resource:
               - !GetAtt SendMessageLogGroup.Arn
               - !Sub "${SendMessageLogGroup.Arn}:*"
+          - Effect: Allow
+            Action:
+              - xray:PutTraceSegments
+              - xray:PutTelemetryRecords
+            Resource: "*"
 
   SendMessageDynamoDBPolicy:
     Type: AWS::IAM::ManagedPolicy
@@ -674,6 +707,8 @@ Resources:
     Properties:
       FunctionName: !Sub "${ParentStackName}-send-message"
       Runtime: nodejs22.x
+      TracingConfig:
+        Mode: Active
       Handler: sendMessage.handler
       Timeout: 20
       Role: !GetAtt SendMessageExecutionRole.Arn
@@ -765,6 +800,11 @@ Resources:
             Resource:
               - !GetAtt HeartbeatLogGroup.Arn
               - !Sub "${HeartbeatLogGroup.Arn}:*"
+          - Effect: Allow
+            Action:
+              - xray:PutTraceSegments
+              - xray:PutTelemetryRecords
+            Resource: "*"
 
   HeartbeatDynamoDBPolicy:
     Type: AWS::IAM::ManagedPolicy
@@ -791,6 +831,8 @@ Resources:
     Properties:
       FunctionName: !Sub "${ParentStackName}-heartbeat"
       Runtime: nodejs22.x
+      TracingConfig:
+        Mode: Active
       Handler: heartbeat.handler
       Timeout: 10
       Role: !GetAtt HeartbeatExecutionRole.Arn
@@ -878,6 +920,11 @@ Resources:
             Resource:
               - !GetAtt TypingLogGroup.Arn
               - !Sub "${TypingLogGroup.Arn}:*"
+          - Effect: Allow
+            Action:
+              - xray:PutTraceSegments
+              - xray:PutTelemetryRecords
+            Resource: "*"
 
   TypingDynamoDBPolicy:
     Type: AWS::IAM::ManagedPolicy
@@ -923,6 +970,8 @@ Resources:
     Properties:
       FunctionName: !Sub "${ParentStackName}-typing"
       Runtime: nodejs22.x
+      TracingConfig:
+        Mode: Active
       Handler: typing.handler
       Timeout: 15
       Role: !GetAtt TypingExecutionRole.Arn
@@ -1011,6 +1060,11 @@ Resources:
             Resource:
               - !GetAtt ResumeLogGroup.Arn
               - !Sub "${ResumeLogGroup.Arn}:*"
+          - Effect: Allow
+            Action:
+              - xray:PutTraceSegments
+              - xray:PutTelemetryRecords
+            Resource: "*"
 
   ResumeDynamoDBPolicy:
     Type: AWS::IAM::ManagedPolicy
@@ -1037,6 +1091,8 @@ Resources:
     Properties:
       FunctionName: !Sub "${ParentStackName}-resume"
       Runtime: nodejs22.x
+      TracingConfig:
+        Mode: Active
       Handler: resume.handler
       Timeout: 15
       Role: !GetAtt ResumeExecutionRole.Arn
@@ -1124,6 +1180,11 @@ Resources:
             Resource:
               - !GetAtt SweeperLogGroup.Arn
               - !Sub "${SweeperLogGroup.Arn}:*"
+          - Effect: Allow
+            Action:
+              - xray:PutTraceSegments
+              - xray:PutTelemetryRecords
+            Resource: "*"
 
   SweeperDynamoDBPolicy:
     Type: AWS::IAM::ManagedPolicy
@@ -1170,6 +1231,8 @@ Resources:
     Properties:
       FunctionName: !Sub "${ParentStackName}-sweeper"
       Runtime: nodejs22.x
+      TracingConfig:
+        Mode: Active
       Handler: sweeper.handler
       Timeout: 60
       Role: !GetAtt SweeperExecutionRole.Arn
@@ -1264,6 +1327,11 @@ Resources:
             Resource:
               - !GetAtt FanoutRetryLogGroup.Arn
               - !Sub "${FanoutRetryLogGroup.Arn}:*"
+          - Effect: Allow
+            Action:
+              - xray:PutTraceSegments
+              - xray:PutTelemetryRecords
+            Resource: "*"
 
   FanoutRetrySqsPolicy:
     Type: AWS::IAM::ManagedPolicy
@@ -1331,6 +1399,8 @@ Resources:
     Properties:
       FunctionName: !Sub "${ParentStackName}-fanout-retry"
       Runtime: nodejs22.x
+      TracingConfig:
+        Mode: Active
       Handler: fanoutRetry.handler
       Timeout: 15
       Role: !GetAtt FanoutRetryExecutionRole.Arn
@@ -1349,6 +1419,7 @@ Resources:
   FanoutRetryEventSourceMapping:
     Type: AWS::Lambda::EventSourceMapping
     Properties:
+      Enabled: true
       EventSourceArn: !GetAtt FanoutRetryQueue.Arn
       FunctionName: !GetAtt FanoutRetryFunction.Arn
       BatchSize: 10
@@ -1391,6 +1462,11 @@ Resources:
             Resource:
               - !GetAtt FanoutReplayLogGroup.Arn
               - !Sub "${FanoutReplayLogGroup.Arn}:*"
+          - Effect: Allow
+            Action:
+              - xray:PutTraceSegments
+              - xray:PutTelemetryRecords
+            Resource: "*"
 
   FanoutReplaySqsPolicy:
     Type: AWS::IAM::ManagedPolicy
@@ -1457,6 +1533,8 @@ Resources:
     Properties:
       FunctionName: !Sub "${ParentStackName}-fanout-replay"
       Runtime: nodejs22.x
+      TracingConfig:
+        Mode: Active
       Handler: fanoutReplay.handler
       Timeout: 30
       Role: !GetAtt FanoutReplayExecutionRole.Arn
@@ -1500,3 +1578,27 @@ Outputs:
   FanoutReplayFunctionArn:
     Description: ARN of the Fan-out DLQ Replay Lambda Function
     Value: !GetAtt FanoutReplayFunction.Arn
+
+  ConnectFunctionName:
+    Description: Name of the Connect Lambda Function
+    Value: !Ref ConnectFunction
+
+  SendMessageFunctionName:
+    Description: Name of the SendMessage Lambda Function
+    Value: !Ref SendMessageFunction
+
+  ResumeFunctionName:
+    Description: Name of the Resume Lambda Function
+    Value: !Ref ResumeFunction
+
+  FanoutRetryFunctionName:
+    Description: Name of the FanoutRetry Lambda Function
+    Value: !Ref FanoutRetryFunction
+
+  FanoutRetryQueueName:
+    Description: Name of the SQS Fan-out Retry Queue
+    Value: !GetAtt FanoutRetryQueue.QueueName
+
+  FanoutRetryDLQName:
+    Description: Name of the SQS Fan-out Dead-Letter Queue
+    Value: !GetAtt FanoutRetryDLQ.QueueName
