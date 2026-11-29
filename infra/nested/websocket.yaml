@@ -42,6 +42,11 @@ Mappings:
       Level: INFO
     prod:
       Level: WARN
+  EnvironmentTracingMode:
+    dev:
+      Mode: PassThrough
+    prod:
+      Mode: Active
 
 Resources:
 
@@ -185,7 +190,7 @@ Resources:
       FunctionName: !Sub "${ParentStackName}-authorizer"
       Runtime: nodejs22.x
       TracingConfig:
-        Mode: Active
+        Mode: !FindInMap [EnvironmentTracingMode, !Ref Environment, Mode]
       Handler: authorizer.handler
       Timeout: 10
       Role: !GetAtt AuthorizerExecutionRole.Arn
@@ -296,7 +301,7 @@ Resources:
       FunctionName: !Sub "${ParentStackName}-connect"
       Runtime: nodejs22.x
       TracingConfig:
-        Mode: Active
+        Mode: !FindInMap [EnvironmentTracingMode, !Ref Environment, Mode]
       Handler: connect.handler
       Timeout: 10
       Role: !GetAtt ConnectExecutionRole.Arn
@@ -433,7 +438,7 @@ Resources:
       FunctionName: !Sub "${ParentStackName}-disconnect"
       Runtime: nodejs22.x
       TracingConfig:
-        Mode: Active
+        Mode: !FindInMap [EnvironmentTracingMode, !Ref Environment, Mode]
       Handler: disconnect.handler
       Timeout: 10
       Role: !GetAtt DisconnectExecutionRole.Arn
@@ -570,7 +575,7 @@ Resources:
       FunctionName: !Sub "${ParentStackName}-default"
       Runtime: nodejs22.x
       TracingConfig:
-        Mode: Active
+        Mode: !FindInMap [EnvironmentTracingMode, !Ref Environment, Mode]
       Handler: default.handler
       Timeout: 20
       Role: !GetAtt DefaultExecutionRole.Arn
@@ -723,7 +728,7 @@ Resources:
       FunctionName: !Sub "${ParentStackName}-send-message"
       Runtime: nodejs22.x
       TracingConfig:
-        Mode: Active
+        Mode: !FindInMap [EnvironmentTracingMode, !Ref Environment, Mode]
       Handler: sendMessage.handler
       Timeout: 20
       Role: !GetAtt SendMessageExecutionRole.Arn
@@ -849,7 +854,7 @@ Resources:
       FunctionName: !Sub "${ParentStackName}-heartbeat"
       Runtime: nodejs22.x
       TracingConfig:
-        Mode: Active
+        Mode: !FindInMap [EnvironmentTracingMode, !Ref Environment, Mode]
       Handler: heartbeat.handler
       Timeout: 10
       Role: !GetAtt HeartbeatExecutionRole.Arn
@@ -990,7 +995,7 @@ Resources:
       FunctionName: !Sub "${ParentStackName}-typing"
       Runtime: nodejs22.x
       TracingConfig:
-        Mode: Active
+        Mode: !FindInMap [EnvironmentTracingMode, !Ref Environment, Mode]
       Handler: typing.handler
       Timeout: 15
       Role: !GetAtt TypingExecutionRole.Arn
@@ -1113,7 +1118,7 @@ Resources:
       FunctionName: !Sub "${ParentStackName}-resume"
       Runtime: nodejs22.x
       TracingConfig:
-        Mode: Active
+        Mode: !FindInMap [EnvironmentTracingMode, !Ref Environment, Mode]
       Handler: resume.handler
       Timeout: 15
       Role: !GetAtt ResumeExecutionRole.Arn
@@ -1255,7 +1260,7 @@ Resources:
       FunctionName: !Sub "${ParentStackName}-sweeper"
       Runtime: nodejs22.x
       TracingConfig:
-        Mode: Active
+        Mode: !FindInMap [EnvironmentTracingMode, !Ref Environment, Mode]
       Handler: sweeper.handler
       Timeout: 60
       Role: !GetAtt SweeperExecutionRole.Arn
@@ -1425,7 +1430,7 @@ Resources:
       FunctionName: !Sub "${ParentStackName}-fanout-retry"
       Runtime: nodejs22.x
       TracingConfig:
-        Mode: Active
+        Mode: !FindInMap [EnvironmentTracingMode, !Ref Environment, Mode]
       Handler: fanoutRetry.handler
       Timeout: 15
       Role: !GetAtt FanoutRetryExecutionRole.Arn
@@ -1561,7 +1566,7 @@ Resources:
       FunctionName: !Sub "${ParentStackName}-fanout-replay"
       Runtime: nodejs22.x
       TracingConfig:
-        Mode: Active
+        Mode: !FindInMap [EnvironmentTracingMode, !Ref Environment, Mode]
       Handler: fanoutReplay.handler
       Timeout: 30
       Role: !GetAtt FanoutReplayExecutionRole.Arn

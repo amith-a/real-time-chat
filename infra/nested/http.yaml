@@ -26,6 +26,11 @@ Mappings:
       Level: INFO
     prod:
       Level: WARN
+  EnvironmentTracingMode:
+    dev:
+      Mode: PassThrough
+    prod:
+      Mode: Active
 
 Resources:
   HttpApi:
@@ -136,7 +141,7 @@ Resources:
       FunctionName: !Sub "${ParentStackName}-users"
       Runtime: nodejs22.x
       TracingConfig:
-        Mode: Active
+        Mode: !FindInMap [EnvironmentTracingMode, !Ref Environment, Mode]
       Handler: users.handler
       Timeout: 10
       Role: !GetAtt UsersExecutionRole.Arn
@@ -269,7 +274,7 @@ Resources:
       FunctionName: !Sub "${ParentStackName}-messages"
       Runtime: nodejs22.x
       TracingConfig:
-        Mode: Active
+        Mode: !FindInMap [EnvironmentTracingMode, !Ref Environment, Mode]
       Handler: messages.handler
       Timeout: 10
       Role: !GetAtt MessagesExecutionRole.Arn
@@ -388,7 +393,7 @@ Resources:
       FunctionName: !Sub "${ParentStackName}-rooms"
       Runtime: nodejs22.x
       TracingConfig:
-        Mode: Active
+        Mode: !FindInMap [EnvironmentTracingMode, !Ref Environment, Mode]
       Handler: rooms.handler
       Timeout: 10
       Role: !GetAtt RoomsExecutionRole.Arn
