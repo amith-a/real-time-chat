@@ -20,6 +20,11 @@ import {
   sendAndVerifyFanout,
 } from './ws-client';
 
+/**
+ * Sequential 50-member room fan-out benchmark:
+ * Sends 1 message per round from 1 sender to all other members and verifies 100% delivery
+ * and p50/p95 all-recipient E2E + sender ACK latencies.
+ */
 function calculatePercentile(values: number[], percentile: number): number {
   if (values.length === 0) return 0;
   const sorted = [...values].sort((a, b) => a - b);

@@ -1,7 +1,7 @@
 import 'dotenv/config';
 
 // ---------------------------------------------------------------------------
-// Configuration & Shared Types
+// Configuration & Shared Types for Live AWS Benchmarks / Load Tests
 // ---------------------------------------------------------------------------
 export const REGION = process.env.AWS_REGION || 'ap-south-1';
 export const WS_URL = process.env.WS_URL; // e.g. wss://xxxx.execute-api.ap-south-1.amazonaws.com/dev

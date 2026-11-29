@@ -189,6 +189,7 @@ Resources:
     Properties:
       FunctionName: !Sub "${ParentStackName}-authorizer"
       Runtime: nodejs22.x
+      MemorySize: 512
       TracingConfig:
         Mode: !FindInMap [EnvironmentTracingMode, !Ref Environment, Mode]
       Handler: authorizer.handler
@@ -300,6 +301,7 @@ Resources:
     Properties:
       FunctionName: !Sub "${ParentStackName}-connect"
       Runtime: nodejs22.x
+      MemorySize: 512
       TracingConfig:
         Mode: !FindInMap [EnvironmentTracingMode, !Ref Environment, Mode]
       Handler: connect.handler
@@ -727,6 +729,7 @@ Resources:
     Properties:
       FunctionName: !Sub "${ParentStackName}-send-message"
       Runtime: nodejs22.x
+      MemorySize: 512
       TracingConfig:
         Mode: !FindInMap [EnvironmentTracingMode, !Ref Environment, Mode]
       Handler: sendMessage.handler
@@ -1429,6 +1432,7 @@ Resources:
     Properties:
       FunctionName: !Sub "${ParentStackName}-fanout-retry"
       Runtime: nodejs22.x
+      MemorySize: 512
       TracingConfig:
         Mode: !FindInMap [EnvironmentTracingMode, !Ref Environment, Mode]
       Handler: fanoutRetry.handler

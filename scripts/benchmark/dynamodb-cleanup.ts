@@ -191,9 +191,9 @@ export async function cleanupBenchmarkRoom(
     }
   }
 
-  // Clean up idempotency records created by the sender for this benchmark room
-  if (resolvedUserIds.length > 0) {
-    const idempPk = idempotencyKey(resolvedUserIds[0], roomId, 'probe').PK;
+  // Clean up idempotency records created by any sender for this benchmark room
+  for (const userId of resolvedUserIds) {
+    const idempPk = idempotencyKey(userId, roomId, 'probe').PK;
     const idempKeys = await queryKeysByPk(idempPk);
     keysToDelete.push(...idempKeys);
   }
@@ -207,4 +207,59 @@ export async function cleanupBenchmarkRoom(
 
   const deletedCount = await batchDeleteWithRetry(keysToDelete);
   console.log(`[Cleanup] Removed ${deletedCount} benchmark items for ${roomPk}.`);
+}
+
+/**
+ * Finds all ephemeral benchmark users for a given runId via GSI1 (`GSI1PK = USERS`)
+ * and removes their entire `USER#<userId>` partition (PROFILE, PRESENCE, CONN#, ROOM#)
+ * as well as any `CONN#<id>/OWNER` reverse-lookup records.
+ */
+export async function cleanupBenchmarkUsersByRunId(runId: string): Promise<void> {
+  const ddb = getDocClient();
+  const tableName = getTableName();
+  const emailPrefix = `EMAIL#bench-user-${runId}-`;
+  const userIds: string[] = [];
+
+  let startKey: Record<string, unknown> | undefined;
+  do {
+    const res = await ddb.send(
+      new QueryCommand({
+        TableName: tableName,
+        IndexName: 'GSI1',
+        KeyConditionExpression: 'GSI1PK = :pk AND begins_with(GSI1SK, :sk)',
+        ExpressionAttributeValues: { ':pk': 'USERS', ':sk': emailPrefix },
+        ProjectionExpression: 'userId',
+        ExclusiveStartKey: startKey,
+      }),
+    );
+    if (res.Items) {
+      for (const item of res.Items) {
+        if (typeof item.userId === 'string') {
+          userIds.push(item.userId);
+        }
+      }
+    }
+    startKey = res.LastEvaluatedKey;
+  } while (startKey);
+
+  if (userIds.length === 0) {
+    console.log(`[Cleanup] No benchmark user items found in DynamoDB for runId=${runId}.`);
+    return;
+  }
+
+  const keysToDelete: Array<{ PK: string; SK: string }> = [];
+  for (const userId of userIds) {
+    const userKeys = await queryKeysByPk(userPartitionKey(userId));
+    for (const k of userKeys) {
+      keysToDelete.push(k);
+      if (k.SK.startsWith('CONN#')) {
+        keysToDelete.push({ PK: k.SK, SK: 'OWNER' });
+      }
+    }
+  }
+
+  const deletedCount = await batchDeleteWithRetry(keysToDelete);
+  console.log(
+    `[Cleanup] Removed ${deletedCount} DynamoDB items across ${userIds.length} benchmark users for runId=${runId}.`,
+  );
 }

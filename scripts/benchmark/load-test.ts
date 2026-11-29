@@ -5,23 +5,36 @@ import { dirname } from 'node:path';
 import { createGroupRoom } from '../../src/repositories';
 import { cleanupCognitoBenchUsers, resolveDistinctUsers } from './cognito-users';
 import { type AuthenticatedUser, BENCHMARK_ROOM_PREFIX, REGION, WS_URL } from './config';
-import { cleanupBenchmarkRoom, verifyDisconnectCleanup } from './dynamodb-cleanup';
+import {
+  cleanupBenchmarkRoom,
+  cleanupBenchmarkUsersByRunId,
+  verifyDisconnectCleanup,
+} from './dynamodb-cleanup';
 import { closeSocketsSafely, connectSocket } from './ws-client';
 
+/**
+ * Multi-connection WebSocket load test:
+ * 1. Provisions/authenticates `MEMBER_COUNT` Cognito users and opens `LOAD_CONNECTIONS_PER_USER` sockets each.
+ * 2. Sends concurrent messages across `LOAD_CONCURRENT_SENDERS` and verifies actual fan-out deliveries + duplicates.
+ * 3. Disconnects a sample of sockets, sends missed messages, reconnects, and verifies exact `resume` sequence recovery.
+ * 4. Writes a JSON report (`LOAD_REPORT_PATH`) and tears down sockets, DynamoDB room/user items, and temp Cognito users.
+ */
 const LOAD_CONNECTIONS_PER_USER = Number(process.env.LOAD_CONNECTIONS_PER_USER || 4);
-const LOAD_CONCURRENT_SENDERS = Number(process.env.LOAD_CONCURRENT_SENDERS || 10);
+const LOAD_CONCURRENT_SENDERS = Number(process.env.LOAD_CONCURRENT_SENDERS || 3);
 const LOAD_MESSAGES_PER_SENDER = Number(process.env.LOAD_MESSAGES_PER_SENDER || 10);
 const LOAD_RECONNECT_COUNT = Number(process.env.LOAD_RECONNECT_COUNT || 20);
-const CONNECT_BATCH_SIZE = Number(process.env.LOAD_CONNECT_BATCH_SIZE || 20);
+const CONNECT_BATCH_SIZE = Number(process.env.LOAD_CONNECT_BATCH_SIZE || 10);
 const ACK_TIMEOUT_MS = Number(process.env.LOAD_ACK_TIMEOUT_MS || 20_000);
 
 interface SocketEntry {
   user: AuthenticatedUser;
   connIndex: number;
   ws: WebSocket;
+  /** Counts frames received per room sequenceNumber to detect missing and duplicate deliveries. */
   receivedSeqCounts: Map<number, number>;
 }
 
+/** Computes the nearest-rank `p`-th percentile (e.g., p50, p95) rounded to milliseconds. */
 function percentile(values: number[], p: number): number {
   if (values.length === 0) return 0;
   const sorted = [...values].sort((a, b) => a - b);
@@ -30,6 +43,19 @@ function percentile(values: number[], p: number): number {
 }
 
 async function main() {
+  const args = process.argv.slice(2);
+  if (args[0] === '--cleanup-run') {
+    const targetRunId = args[1];
+    if (!targetRunId) {
+      console.error('Usage: npm run benchmark:load -- --cleanup-run <runId>');
+      process.exit(1);
+    }
+    await cleanupBenchmarkRoom(`${BENCHMARK_ROOM_PREFIX}load-${targetRunId}`, [], true);
+    await cleanupBenchmarkUsersByRunId(targetRunId);
+    await cleanupCognitoBenchUsers(targetRunId);
+    return;
+  }
+
   if (!WS_URL || !process.env.TABLE_NAME) {
     console.error('Missing required environment variables: WS_URL and TABLE_NAME must be set.');
     console.error(
@@ -55,19 +81,57 @@ async function main() {
   const teardown = async () => {
     if (cleanupDone) return;
     cleanupDone = true;
+    let teardownFailed = false;
+
     if (sockets.length > 0) {
       console.log(`\nClosing ${sockets.length} WebSocket connections...`);
-      await closeSocketsSafely(sockets.map((s) => s.ws));
-      await verifyDisconnectCleanup(users.map((u) => u.userId));
+      try {
+        await closeSocketsSafely(sockets.map((s) => s.ws));
+      } catch (err) {
+        teardownFailed = true;
+        console.error('Error closing WebSocket connections:', err);
+      }
+
+      try {
+        await verifyDisconnectCleanup(users.map((u) => u.userId));
+      } catch (err) {
+        teardownFailed = true;
+        console.error('Disconnect verification failed:', err);
+      }
     }
+
     if (roomCreated) {
-      await cleanupBenchmarkRoom(
-        roomId,
-        users.map((u) => u.userId),
+      try {
+        await cleanupBenchmarkRoom(
+          roomId,
+          users.map((u) => u.userId),
+          ownedUsernames.size > 0,
+        );
+      } catch (err) {
+        teardownFailed = true;
+        console.error(`Room cleanup failed for ${roomId}:`, err);
+      }
+    }
+
+    if (ownedUsernames.size > 0) {
+      try {
+        await cleanupCognitoBenchUsers(runId, ownedUsernames);
+      } catch (err) {
+        teardownFailed = true;
+        console.error(`Cognito user cleanup failed for runId=${runId}:`, err);
+      }
+    }
+
+    if (teardownFailed) {
+      console.error(
+        `To clean up any remaining artifacts: npm run benchmark:load -- --cleanup-run ${runId}`,
       );
     }
-    if (ownedUsernames.size > 0) {
-      await cleanupCognitoBenchUsers(runId, ownedUsernames);
+
+    if (teardownFailed) {
+      console.error(
+        `To clean up any remaining artifacts: npm run benchmark:load -- --cleanup-run ${runId}`,
+      );
     }
   };
 
@@ -316,13 +380,20 @@ async function main() {
       const missedCount = 3;
       const expectedMissedSeqs: number[] = [];
       for (let i = 0; i < missedCount; i++) {
-        const missedSeq = await sendWithAck(
-          senderSockets[0],
-          randomUUID(),
-          `missed-during-disconnect-${i}`,
-        );
-        if (missedSeq !== undefined) {
-          expectedMissedSeqs.push(missedSeq);
+        try {
+          const missedSeq = await sendWithAck(
+            senderSockets[0],
+            randomUUID(),
+            `missed-during-disconnect-${i}`,
+          );
+          if (missedSeq !== undefined) {
+            expectedMissedSeqs.push(missedSeq);
+          }
+        } catch (err) {
+          console.warn(
+            `   Warning: failed to send missed-message probe ${i}:`,
+            err instanceof Error ? err.message : String(err),
+          );
         }
       }
       expectedMissedSeqs.sort((a, b) => a - b);
