@@ -506,7 +506,8 @@ async function main() {
 
     const timestampForFile = new Date().toISOString().replaceAll(':', '-');
     const reportPath =
-      process.env.LOAD_REPORT_PATH || `.local/benchmarks/load-test-${runId}-${timestampForFile}.json`;
+      process.env.LOAD_REPORT_PATH ||
+      `.local/benchmarks/load-test-${runId}-${timestampForFile}.json`;
     mkdirSync(dirname(reportPath), { recursive: true });
     writeFileSync(reportPath, `${JSON.stringify(report, null, 2)}\n`, 'utf-8');
     console.log(`\nReport written to ${reportPath}`);
