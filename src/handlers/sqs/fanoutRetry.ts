@@ -1,10 +1,12 @@
 import type { SQSBatchItemFailure, SQSBatchResponse, SQSEvent } from 'aws-lambda';
 import {
   calculateExponentialBackoffSeconds,
+  describeRetryTarget,
   type FanoutRetryMessage,
   fanoutRetryMessageSchema,
   logger,
   postToConnection,
+  processFanoutRetryItem,
   updateMessageVisibility,
 } from '../../shared';
 
@@ -46,22 +48,18 @@ export const handler = async (event: SQSEvent): Promise<SQSBatchResponse> => {
     const log = logger.withContext({
       correlationId,
       sqsMessageId: record.messageId,
-      connectionId: item.connectionId,
+      target: describeRetryTarget(item),
       roomId: item.roomId,
       messageId: item.messageId,
     });
 
     try {
-      const delivered = await postToConnection({
-        connectionId: item.connectionId,
-        userId: item.userId,
-        payload: item.payload,
-        endpoint: item.endpoint,
-      });
+      const { deliveredCount, prunedCount } = await processFanoutRetryItem(item, postToConnection);
 
       log.info('Processed fan-out retry record', {
         sequenceNumber: item.sequenceNumber,
-        delivered,
+        deliveredCount,
+        prunedCount,
       });
     } catch (error) {
       const receiveCount = Number(record.attributes?.ApproximateReceiveCount ?? '1');

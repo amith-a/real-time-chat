@@ -13,9 +13,11 @@ import { handler as sendMessageHandler } from '../../../src/handlers/websocket/s
 import * as repositories from '../../../src/repositories';
 import * as shared from '../../../src/shared';
 import {
+  type ConnectionFanoutRetryMessage,
   calculateExponentialBackoffSeconds,
   enqueueFanoutRetries,
   type FanoutRetryMessage,
+  type LookupFanoutRetryMessage,
   resetSqsClient,
   setSqsClient,
 } from '../../../src/shared/sqs-fanout';
@@ -26,7 +28,9 @@ import {
   mockContext,
 } from '../websocket/helpers';
 
-function makeRetryPayload(overrides: Partial<FanoutRetryMessage> = {}): FanoutRetryMessage {
+function makeRetryPayload(
+  overrides: Partial<ConnectionFanoutRetryMessage> = {},
+): ConnectionFanoutRetryMessage {
   return {
     connectionId: 'conn-bob',
     userId: 'bob',
@@ -175,7 +179,7 @@ describe('Failure Handling, SQS Retries, Exponential Backoff & DLQ Replay', () =
       expect(alwaysFailMock).toHaveBeenCalledTimes(2);
       expect(failRes.enqueued).toBe(0);
       expect(failRes.failed).toBe(1);
-      expect(failRes.failedItems[0].connectionId).toBe('conn-1');
+      expect((failRes.failedItems[0] as ConnectionFanoutRetryMessage).connectionId).toBe('conn-1');
     });
 
     it('chunks enqueueFanoutRetries into batches of 10', async () => {
@@ -296,7 +300,7 @@ describe('Failure Handling, SQS Retries, Exponential Backoff & DLQ Replay', () =
       expect(batchCmd.input.Entries).toHaveLength(1);
       const queuedBody = JSON.parse(
         batchCmd.input.Entries?.[0]?.MessageBody ?? '{}',
-      ) as FanoutRetryMessage;
+      ) as ConnectionFanoutRetryMessage;
       expect(queuedBody.connectionId).toBe('conn-fail');
       expect(queuedBody.reason).toBe('500 Internal Server Error');
       expect(queuedBody.payload.body).toBe('Hello');
@@ -653,6 +657,376 @@ describe('Failure Handling, SQS Retries, Exponential Backoff & DLQ Replay', () =
         quarantined: 0,
         failed: 0,
         stoppedEarly: false,
+      });
+    });
+  });
+
+  describe('Recipient Lookup Failure Retry & Replay', () => {
+    function makeLookupPayload(
+      overrides: Partial<LookupFanoutRetryMessage> = {},
+    ): LookupFanoutRetryMessage {
+      return {
+        type: 'lookup',
+        endpoint: 'https://test-api.execute-api.ap-south-1.amazonaws.com/dev',
+        roomId: 'room-1',
+        messageId: 'msg-lookup-1',
+        sequenceNumber: 12,
+        excludeConnectionId: 'conn-sender',
+        failedAt: '2026-11-29T12:00:00.000Z',
+        reason: 'DynamoDB ProvisionedThroughputExceededException',
+        correlationId: 'req-lookup-1',
+        payload: {
+          action: 'message',
+          roomId: 'room-1',
+          sequenceNumber: 12,
+          messageId: 'msg-lookup-1',
+          senderId: 'alice',
+          body: 'Hello Room',
+          messageType: 'TEXT',
+          createdAt: '2026-11-29T12:00:00.000Z',
+          correlationId: 'req-lookup-1',
+        },
+        ...overrides,
+      };
+    }
+
+    it('queues a room-level lookup retry when listRoomMembers fails in sendMessage', async () => {
+      vi.spyOn(repositories, 'isMember').mockResolvedValue(true);
+      vi.spyOn(repositories, 'createMessage').mockResolvedValue({
+        duplicate: false,
+        messageId: 'msg-lookup-1',
+        sequenceNumber: 12,
+        createdAt: '2026-11-29T12:00:00.000Z',
+        message: {
+          PK: 'ROOM#room-1',
+          SK: 'MSG#0000000012',
+          roomId: 'room-1',
+          sequenceNumber: 12,
+          messageId: 'msg-lookup-1',
+          clientMessageId: 'msg-lookup-1',
+          senderId: 'alice',
+          content: 'Hello Room',
+          messageType: 'TEXT',
+          createdAt: '2026-11-29T12:00:00.000Z',
+        },
+      });
+      vi.spyOn(repositories, 'listRoomMembers').mockRejectedValue(new Error('DynamoDB throttling'));
+
+      const sqsSendMock = vi.fn().mockResolvedValue({
+        Successful: [{ Id: '0' }],
+        Failed: [],
+      });
+      setSqsClient({ send: sqsSendMock } as unknown as SQSClient);
+
+      const event = createMockEvent({
+        connectionId: 'conn-sender',
+        authorizer: { userId: 'alice', email: 'alice@example.com' },
+        body: JSON.stringify({
+          action: 'sendMessage',
+          roomId: 'room-1',
+          messageId: 'msg-lookup-1',
+          body: 'Hello Room',
+        }),
+      });
+
+      const result = (await sendMessageHandler(
+        event,
+        mockContext,
+        mockCallback,
+      )) as ExpectedResponse;
+      expect(result.statusCode).toBe(200);
+
+      expect(sqsSendMock).toHaveBeenCalledTimes(1);
+      const batchCmd = sqsSendMock.mock.calls[0][0] as SendMessageBatchCommand;
+      expect(batchCmd.input.Entries).toHaveLength(1);
+      const queued = JSON.parse(
+        batchCmd.input.Entries?.[0]?.MessageBody ?? '{}',
+      ) as LookupFanoutRetryMessage;
+      expect(queued.type).toBe('lookup');
+      expect(queued.roomId).toBe('room-1');
+      expect(queued.messageId).toBe('msg-lookup-1');
+      expect(queued.sequenceNumber).toBe(12);
+      expect(queued.excludeConnectionId).toBe('conn-sender');
+      expect(queued.targetUserIds).toBeUndefined();
+      expect(queued.reason).toBe('DynamoDB throttling');
+    });
+
+    it('delivers to healthy members and queues lookup retry only for failed user lookups', async () => {
+      vi.spyOn(repositories, 'isMember').mockResolvedValue(true);
+      vi.spyOn(repositories, 'createMessage').mockResolvedValue({
+        duplicate: false,
+        messageId: 'msg-partial-1',
+        sequenceNumber: 13,
+        createdAt: '2026-11-29T12:00:00.000Z',
+        message: {
+          PK: 'ROOM#room-1',
+          SK: 'MSG#0000000013',
+          roomId: 'room-1',
+          sequenceNumber: 13,
+          messageId: 'msg-partial-1',
+          clientMessageId: 'msg-partial-1',
+          senderId: 'alice',
+          content: 'Partial test',
+          messageType: 'TEXT',
+          createdAt: '2026-11-29T12:00:00.000Z',
+        },
+      });
+      vi.spyOn(repositories, 'listRoomMembers').mockResolvedValue([
+        {
+          PK: 'ROOM#room-1',
+          SK: 'MEMBER#alice',
+          GSI1PK: 'USER#alice',
+          GSI1SK: 'ROOM#room-1',
+          roomId: 'room-1',
+          userId: 'alice',
+          role: 'ADMIN',
+          joinedAt: '2026-11-26T00:00:00.000Z',
+        },
+        {
+          PK: 'ROOM#room-1',
+          SK: 'MEMBER#bob',
+          GSI1PK: 'USER#bob',
+          GSI1SK: 'ROOM#room-1',
+          roomId: 'room-1',
+          userId: 'bob',
+          role: 'MEMBER',
+          joinedAt: '2026-11-26T00:00:00.000Z',
+        },
+        {
+          PK: 'ROOM#room-1',
+          SK: 'MEMBER#carol',
+          GSI1PK: 'USER#carol',
+          GSI1SK: 'ROOM#room-1',
+          roomId: 'room-1',
+          userId: 'carol',
+          role: 'MEMBER',
+          joinedAt: '2026-11-26T00:00:00.000Z',
+        },
+      ]);
+      vi.spyOn(repositories, 'listUserConnections').mockImplementation(async (userId) => {
+        if (userId === 'bob') {
+          throw new Error('DynamoDB transient error');
+        }
+        if (userId === 'carol') {
+          return [
+            {
+              PK: 'USER#carol',
+              SK: 'CONN#conn-carol',
+              connectionId: 'conn-carol',
+              userId: 'carol',
+              connectedAt: '2026-11-26T00:00:00.000Z',
+              lastHeartbeat: '2026-11-26T00:00:00.000Z',
+            },
+          ];
+        }
+        return [];
+      });
+
+      const postSpy = vi.spyOn(shared, 'postToConnection').mockResolvedValue(true);
+      const sqsSendMock = vi.fn().mockResolvedValue({
+        Successful: [{ Id: '0' }],
+        Failed: [],
+      });
+      setSqsClient({ send: sqsSendMock } as unknown as SQSClient);
+
+      const event = createMockEvent({
+        connectionId: 'conn-sender',
+        authorizer: { userId: 'alice', email: 'alice@example.com' },
+        body: JSON.stringify({
+          action: 'sendMessage',
+          roomId: 'room-1',
+          messageId: 'msg-partial-1',
+          body: 'Partial test',
+        }),
+      });
+
+      const result = (await sendMessageHandler(
+        event,
+        mockContext,
+        mockCallback,
+      )) as ExpectedResponse;
+      expect(result.statusCode).toBe(200);
+
+      // Carol still received immediate delivery
+      expect(postSpy).toHaveBeenCalledTimes(1);
+      expect(postSpy).toHaveBeenCalledWith(
+        expect.objectContaining({ connectionId: 'conn-carol', userId: 'carol' }),
+      );
+
+      // Only Bob is queued for lookup retry
+      expect(sqsSendMock).toHaveBeenCalledTimes(1);
+      const batchCmd = sqsSendMock.mock.calls[0][0] as SendMessageBatchCommand;
+      const queued = JSON.parse(
+        batchCmd.input.Entries?.[0]?.MessageBody ?? '{}',
+      ) as LookupFanoutRetryMessage;
+      expect(queued.type).toBe('lookup');
+      expect(queued.targetUserIds).toEqual(['bob']);
+    });
+
+    it('fanoutRetry resolves lookup message and delivers to recipient connections excluding sender connection', async () => {
+      vi.spyOn(repositories, 'listRoomMembers').mockResolvedValue([
+        {
+          PK: 'ROOM#room-1',
+          SK: 'MEMBER#alice',
+          GSI1PK: 'USER#alice',
+          GSI1SK: 'ROOM#room-1',
+          roomId: 'room-1',
+          userId: 'alice',
+          role: 'ADMIN',
+          joinedAt: '2026-11-26T00:00:00.000Z',
+        },
+        {
+          PK: 'ROOM#room-1',
+          SK: 'MEMBER#bob',
+          GSI1PK: 'USER#bob',
+          GSI1SK: 'ROOM#room-1',
+          roomId: 'room-1',
+          userId: 'bob',
+          role: 'MEMBER',
+          joinedAt: '2026-11-26T00:00:00.000Z',
+        },
+      ]);
+      vi.spyOn(repositories, 'listUserConnections').mockImplementation(async (userId) => {
+        if (userId === 'alice') {
+          return [
+            {
+              PK: 'USER#alice',
+              SK: 'CONN#conn-sender',
+              connectionId: 'conn-sender',
+              userId: 'alice',
+              connectedAt: '2026-11-26T00:00:00.000Z',
+              lastHeartbeat: '2026-11-26T00:00:00.000Z',
+            },
+          ];
+        }
+        return [
+          {
+            PK: 'USER#bob',
+            SK: 'CONN#conn-bob-1',
+            connectionId: 'conn-bob-1',
+            userId: 'bob',
+            connectedAt: '2026-11-26T00:00:00.000Z',
+            lastHeartbeat: '2026-11-26T00:00:00.000Z',
+          },
+        ];
+      });
+      const postSpy = vi.spyOn(shared, 'postToConnection').mockResolvedValue(true);
+
+      const lookupMsg = makeLookupPayload();
+      const sqsEvent: SQSEvent = {
+        Records: [
+          {
+            messageId: 'sqs-lookup-1',
+            receiptHandle: 'rh-lookup-1',
+            body: JSON.stringify(lookupMsg),
+            attributes: {
+              ApproximateReceiveCount: '1',
+              SentTimestamp: '0',
+              SenderId: 'test',
+              ApproximateFirstReceiveTimestamp: '0',
+            },
+            messageAttributes: {},
+            md5OfBody: '',
+            eventSource: 'aws:sqs',
+            eventSourceARN: 'arn:aws:sqs:ap-south-1:123456789012:retry-queue',
+            awsRegion: 'ap-south-1',
+          },
+        ],
+      };
+
+      const res = await fanoutRetryHandler(sqsEvent);
+      expect(res.batchItemFailures).toEqual([]);
+      expect(postSpy).toHaveBeenCalledTimes(1);
+      expect(postSpy).toHaveBeenCalledWith({
+        connectionId: 'conn-bob-1',
+        userId: 'bob',
+        payload: lookupMsg.payload,
+        endpoint: lookupMsg.endpoint,
+      });
+    });
+
+    it('fanoutRetry reports batchItemFailure and updates visibility timeout when lookup retry fails', async () => {
+      vi.spyOn(repositories, 'listRoomMembers').mockRejectedValue(new Error('Still throttled'));
+      const sqsSendMock = vi.fn().mockResolvedValue({});
+      setSqsClient({ send: sqsSendMock } as unknown as SQSClient);
+
+      const lookupMsg = makeLookupPayload();
+      const sqsEvent: SQSEvent = {
+        Records: [
+          {
+            messageId: 'sqs-lookup-fail',
+            receiptHandle: 'rh-lookup-fail',
+            body: JSON.stringify(lookupMsg),
+            attributes: {
+              ApproximateReceiveCount: '2',
+              SentTimestamp: '0',
+              SenderId: 'test',
+              ApproximateFirstReceiveTimestamp: '0',
+            },
+            messageAttributes: {},
+            md5OfBody: '',
+            eventSource: 'aws:sqs',
+            eventSourceARN: 'arn:aws:sqs:ap-south-1:123456789012:retry-queue',
+            awsRegion: 'ap-south-1',
+          },
+        ],
+      };
+
+      const res = await fanoutRetryHandler(sqsEvent);
+      expect(res.batchItemFailures).toEqual([{ itemIdentifier: 'sqs-lookup-fail' }]);
+      expect(sqsSendMock).toHaveBeenCalledTimes(1);
+      expect(sqsSendMock.mock.calls[0][0]).toBeInstanceOf(ChangeMessageVisibilityCommand);
+    });
+
+    it('fanoutReplay replays and deletes a lookup DLQ message', async () => {
+      const lookupMsg = makeLookupPayload({ targetUserIds: ['bob'] });
+      vi.spyOn(repositories, 'listUserConnections').mockResolvedValue([
+        {
+          PK: 'USER#bob',
+          SK: 'CONN#conn-bob-dlq',
+          connectionId: 'conn-bob-dlq',
+          userId: 'bob',
+          connectedAt: '2026-11-26T00:00:00.000Z',
+          lastHeartbeat: '2026-11-26T00:00:00.000Z',
+        },
+      ]);
+      const postSpy = vi.spyOn(shared, 'postToConnection').mockResolvedValue(true);
+
+      const sqsSendMock = vi.fn().mockImplementation(async (cmd: unknown) => {
+        if (cmd instanceof ReceiveMessageCommand) {
+          if (
+            sqsSendMock.mock.calls.filter((c) => c[0] instanceof ReceiveMessageCommand).length === 1
+          ) {
+            return {
+              Messages: [
+                {
+                  MessageId: 'dlq-lookup-1',
+                  ReceiptHandle: 'rh-dlq-lookup-1',
+                  Body: JSON.stringify(lookupMsg),
+                },
+              ],
+            };
+          }
+          return { Messages: [] };
+        }
+        return {};
+      });
+      setSqsClient({ send: sqsSendMock } as unknown as SQSClient);
+
+      const result = await fanoutReplayHandler({ maxMessages: 10 });
+      expect(result).toEqual({
+        received: 1,
+        delivered: 1,
+        pruned: 0,
+        quarantined: 0,
+        failed: 0,
+        stoppedEarly: false,
+      });
+      expect(postSpy).toHaveBeenCalledWith({
+        connectionId: 'conn-bob-dlq',
+        userId: 'bob',
+        payload: lookupMsg.payload,
+        endpoint: lookupMsg.endpoint,
       });
     });
   });

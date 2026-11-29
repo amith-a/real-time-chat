@@ -1,11 +1,13 @@
 import { DeleteMessageCommand, ReceiveMessageCommand, type SQSClient } from '@aws-sdk/client-sqs';
 import type { Context } from 'aws-lambda';
 import {
+  describeRetryTarget,
   type FanoutRetryMessage,
   fanoutRetryMessageSchema,
   getSqsClient,
   logger,
   postToConnection,
+  processFanoutRetryItem,
   SQS_MAX_BATCH_SIZE,
 } from '../../shared';
 
@@ -170,12 +172,10 @@ export async function replayDlqMessages(input: ReplayDlqInput = {}): Promise<Rep
       const item = parsed;
 
       try {
-        const sent = await postToConnection({
-          connectionId: item.connectionId,
-          userId: item.userId,
-          payload: item.payload,
-          endpoint: item.endpoint,
-        });
+        const { deliveredCount, prunedCount } = await processFanoutRetryItem(
+          item,
+          postToConnection,
+        );
 
         try {
           await client.send(
@@ -187,23 +187,20 @@ export async function replayDlqMessages(input: ReplayDlqInput = {}): Promise<Rep
         } catch (deleteError) {
           logger.warn('DLQ replay delivered message but failed to delete from DLQ', {
             sqsMessageId: msg.MessageId,
-            connectionId: item.connectionId,
+            target: describeRetryTarget(item),
             roomId: item.roomId,
             messageId: item.messageId,
             error: deleteError instanceof Error ? deleteError.message : String(deleteError),
           });
         }
 
-        if (sent) {
-          delivered++;
-        } else {
-          pruned++;
-        }
+        delivered += deliveredCount;
+        pruned += prunedCount;
       } catch (error) {
         failed++;
         logger.warn('DLQ replay delivery failed; keeping message in DLQ', {
           sqsMessageId: msg.MessageId,
-          connectionId: item.connectionId,
+          target: describeRetryTarget(item),
           roomId: item.roomId,
           messageId: item.messageId,
           error: error instanceof Error ? error.message : String(error),

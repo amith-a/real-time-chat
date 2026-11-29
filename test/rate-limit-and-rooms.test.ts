@@ -284,4 +284,25 @@ describe('Rate Limiting, Room Guards & SendMessage ACK Resilience', () => {
     });
     expect(tooLong.success).toBe(false);
   });
+
+  it('sendMessage rejects incomplete direct room when sender is member but recipient is missing', async () => {
+    vi.spyOn(repositories, 'isMember').mockImplementation(async (userId) => userId === 'alice');
+    const createMessageSpy = vi.spyOn(repositories, 'createMessage');
+
+    const event = createMockEvent({
+      routeKey: 'sendMessage',
+      connectionId: 'conn-alice',
+      authorizer: { userId: 'alice' },
+      body: JSON.stringify({
+        action: 'sendMessage',
+        messageId: 'msg-incomplete-dm',
+        recipientUserId: 'bob',
+        body: 'Hello Bob',
+      }),
+    });
+
+    const res = (await sendMessageHandler(event, mockContext, mockCallback)) as ExpectedResponse;
+    expect(res.statusCode).toBe(500);
+    expect(createMessageSpy).not.toHaveBeenCalled();
+  });
 });

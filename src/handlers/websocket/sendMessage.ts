@@ -10,15 +10,13 @@ import {
   directRoomId,
   getUserProfile,
   isMember,
-  listRoomMembers,
-  listUserConnections,
 } from '../../repositories';
 import {
   BadRequestError,
   checkConnectionRateLimit,
   createRequestLogger,
-  DEFAULT_DYNAMODB_CONCURRENCY,
   DEFAULT_GATEWAY_CONCURRENCY,
+  describeRetryTarget,
   emitEmfMetrics,
   enqueueFanoutRetries,
   extractWebSocketCorrelationId,
@@ -28,12 +26,14 @@ import {
   getAuthenticatedUser,
   getWebSocketContext,
   handleError,
+  InternalServerError,
+  type LookupFanoutRetryMessage,
   type MessageAckPayload,
   type MessageDeliveryPayload,
   parseJsonBody,
-  pMap,
   pMapSettled,
   postToConnection,
+  resolveFanoutDestinations,
   type SendMessageInput,
   sendMessageSchema,
 } from '../../shared';
@@ -96,9 +96,23 @@ export const handler: APIGatewayProxyWebsocketHandlerV2 = async (
 
       targetRoomId = directRoomId(senderId, recipientUserId);
 
-      // Check existing membership before creating the direct room
-      const alreadyMember = await isMember(senderId, targetRoomId);
-      if (!alreadyMember) {
+      // Check both memberships before creating or reusing the direct room
+      const [senderIsMember, recipientIsMember] = await Promise.all([
+        isMember(senderId, targetRoomId),
+        isMember(recipientUserId, targetRoomId),
+      ]);
+
+      if (senderIsMember !== recipientIsMember) {
+        throw new InternalServerError('Direct room exists but is incomplete', {
+          roomId: targetRoomId,
+          senderId,
+          recipientUserId,
+          senderIsMember,
+          recipientIsMember,
+        });
+      }
+
+      if (!senderIsMember) {
         const recipient = await getUserProfile(recipientUserId, true);
         if (!recipient) {
           throw new BadRequestError(`Recipient user ${recipientUserId} does not exist`);
@@ -131,18 +145,7 @@ export const handler: APIGatewayProxyWebsocketHandlerV2 = async (
     const endpoint =
       process.env.API_GATEWAY_MANAGEMENT_ENDPOINT || `https://${domainName}/${stage}`;
 
-    const destinations: Array<{ connectionId: string; userId: string }> = [];
-    const seenConnectionIds = new Set<string>();
-
-    const addDestination = (targetConnectionId: string, targetUserId: string) => {
-      if (targetConnectionId === connectionId) {
-        return; // Exclude the active sending connection (receives synchronous ACK)
-      }
-      if (!seenConnectionIds.has(targetConnectionId)) {
-        seenConnectionIds.add(targetConnectionId);
-        destinations.push({ connectionId: targetConnectionId, userId: targetUserId });
-      }
-    };
+    let destinations: Array<{ connectionId: string; userId: string }> = [];
 
     let deliveredCount = 0;
     let failedCount = 0;
@@ -153,52 +156,62 @@ export const handler: APIGatewayProxyWebsocketHandlerV2 = async (
 
     // 2. If not a duplicate replay, look up recipients and deliver; delivery errors must not fail the ACK
     if (!result.duplicate) {
+      const deliveryPayload: MessageDeliveryPayload = {
+        action: 'message',
+        roomId: targetRoomId,
+        sequenceNumber: result.sequenceNumber,
+        messageId,
+        senderId,
+        body,
+        messageType: result.message?.messageType ?? messageType,
+        createdAt: result.createdAt,
+        correlationId,
+      };
+
+      const failedDeliveries: FanoutRetryMessage[] = [];
+      const toLookupRetryItem = (
+        reason: string,
+        targetUserIds?: string[],
+      ): LookupFanoutRetryMessage => ({
+        type: 'lookup',
+        endpoint,
+        payload: deliveryPayload,
+        roomId: targetRoomId,
+        messageId,
+        sequenceNumber: result.sequenceNumber,
+        excludeConnectionId: connectionId,
+        ...(targetUserIds && targetUserIds.length > 0 && { targetUserIds }),
+        failedAt: new Date().toISOString(),
+        reason,
+        correlationId,
+      });
+
       try {
         const resolutionStart = Date.now();
-        if (recipientUserId) {
-          const [recipientConnections, senderConnections] = await Promise.all([
-            listUserConnections(recipientUserId),
-            listUserConnections(senderId),
-          ]);
-          for (const conn of recipientConnections) {
-            addDestination(conn.connectionId, recipientUserId);
-          }
-          for (const conn of senderConnections) {
-            addDestination(conn.connectionId, senderId);
-          }
-        } else {
-          const memberLookupStart = Date.now();
-          const members = await listRoomMembers(targetRoomId);
-          membershipLookupDurationMs += Date.now() - memberLookupStart;
-
-          const memberConnectionLists = await pMap(
-            members,
-            (member) => listUserConnections(member.userId),
-            DEFAULT_DYNAMODB_CONCURRENCY,
-          );
-          for (let i = 0; i < members.length; i++) {
-            const member = members[i];
-            const connections = memberConnectionLists[i];
-            for (const conn of connections) {
-              addDestination(conn.connectionId, member.userId);
-            }
-          }
-        }
+        const resolution = await resolveFanoutDestinations({
+          roomId: targetRoomId,
+          targetUserIds: recipientUserId ? [recipientUserId, senderId] : undefined,
+          excludeConnectionId: connectionId,
+        });
+        membershipLookupDurationMs += resolution.membershipLookupDurationMs;
+        destinations = resolution.destinations;
         connectionResolutionDurationMs = Date.now() - resolutionStart;
+
+        if (resolution.failedUserIds.length > 0) {
+          errorCount += resolution.failedUserIds.length;
+          failedCount += resolution.failedUserIds.length;
+          log.warn('Partial recipient connection lookup failure; queuing lookup retry', {
+            roomId: targetRoomId,
+            messageId,
+            failedUserIds: resolution.failedUserIds,
+          });
+          failedDeliveries.push(
+            toLookupRetryItem('ConnectionLookupFailed', resolution.failedUserIds),
+          );
+        }
 
         if (destinations.length > 0) {
           const deliveryStart = Date.now();
-          const deliveryPayload: MessageDeliveryPayload = {
-            action: 'message',
-            roomId: targetRoomId,
-            sequenceNumber: result.sequenceNumber,
-            messageId,
-            senderId,
-            body,
-            messageType: result.message?.messageType ?? messageType,
-            createdAt: result.createdAt,
-            ...(payloadCorrelationId && { correlationId }),
-          };
 
           const rawTimeoutBuffer = Number(
             process.env.FANOUT_TIMEOUT_BUFFER_MS ?? DEFAULT_TIMEOUT_BUFFER_MS,
@@ -210,7 +223,6 @@ export const handler: APIGatewayProxyWebsocketHandlerV2 = async (
             typeof context?.getRemainingTimeInMillis === 'function' &&
             context.getRemainingTimeInMillis() <= timeoutBufferMs;
 
-          const failedDeliveries: FanoutRetryMessage[] = [];
           const toRetryItem = (
             dest: { connectionId: string; userId: string },
             reason: string,
@@ -228,8 +240,8 @@ export const handler: APIGatewayProxyWebsocketHandlerV2 = async (
           });
 
           if (isNearTimeout) {
-            errorCount = destinations.length;
-            failedCount = destinations.length;
+            errorCount += destinations.length;
+            failedCount += destinations.length;
             for (const dest of destinations) {
               failedDeliveries.push(toRetryItem(dest, 'LambdaTimeoutApproaching'));
             }
@@ -281,68 +293,74 @@ export const handler: APIGatewayProxyWebsocketHandlerV2 = async (
               }
             }
           }
-
-          if (failedDeliveries.length > 0) {
-            if (!process.env.FANOUT_RETRY_QUEUE_URL) {
-              unrecoveredRetryCount = failedDeliveries.length;
-              log.error(
-                'FANOUT_RETRY_QUEUE_URL is not configured; failed deliveries cannot be queued for retry',
-                undefined,
-                {
-                  roomId: targetRoomId,
-                  messageId,
-                  sequenceNumber: result.sequenceNumber,
-                  unrecoveredRetryCount,
-                  failedConnectionIds: failedDeliveries.map((d) => d.connectionId),
-                },
-              );
-            } else {
-              try {
-                const enqueueResult = await enqueueFanoutRetries(failedDeliveries);
-                queuedRetryCount = enqueueResult.enqueued;
-                unrecoveredRetryCount = enqueueResult.failed;
-
-                if (enqueueResult.failed > 0) {
-                  log.error(
-                    'Some failed fan-out deliveries could not be queued to SQS',
-                    undefined,
-                    {
-                      roomId: targetRoomId,
-                      messageId,
-                      sequenceNumber: result.sequenceNumber,
-                      queuedRetryCount,
-                      unrecoveredRetryCount,
-                      failedConnectionIds: enqueueResult.failedItems.map((d) => d.connectionId),
-                    },
-                  );
-                }
-              } catch (sqsError) {
-                unrecoveredRetryCount = failedDeliveries.length;
-                log.error(
-                  'Failed to enqueue failed fan-out deliveries to SQS',
-                  sqsError instanceof Error ? sqsError : new Error(String(sqsError)),
-                  {
-                    roomId: targetRoomId,
-                    messageId,
-                    sequenceNumber: result.sequenceNumber,
-                    unrecoveredRetryCount,
-                    failedConnectionIds: failedDeliveries.map((d) => d.connectionId),
-                  },
-                );
-              }
-            }
-          }
         }
       } catch (deliveryError) {
+        const reasonMessage =
+          deliveryError instanceof Error ? deliveryError.message : String(deliveryError);
+        errorCount++;
+        failedCount++;
+        failedDeliveries.push(
+          toLookupRetryItem(
+            reasonMessage,
+            recipientUserId ? [recipientUserId, senderId] : undefined,
+          ),
+        );
         log.error(
-          'Recipient lookup or fan-out delivery failed after message persistence; ACK still returned',
-          deliveryError instanceof Error ? deliveryError : new Error(String(deliveryError)),
+          'Recipient lookup or fan-out delivery failed after message persistence; queuing lookup retry and returning ACK',
+          deliveryError instanceof Error ? deliveryError : new Error(reasonMessage),
           {
             roomId: targetRoomId,
             messageId,
             sequenceNumber: result.sequenceNumber,
           },
         );
+      }
+
+      if (failedDeliveries.length > 0) {
+        if (!process.env.FANOUT_RETRY_QUEUE_URL) {
+          unrecoveredRetryCount = failedDeliveries.length;
+          log.error(
+            'FANOUT_RETRY_QUEUE_URL is not configured; failed deliveries cannot be queued for retry',
+            undefined,
+            {
+              roomId: targetRoomId,
+              messageId,
+              sequenceNumber: result.sequenceNumber,
+              unrecoveredRetryCount,
+              failedTargets: failedDeliveries.map((d) => describeRetryTarget(d)),
+            },
+          );
+        } else {
+          try {
+            const enqueueResult = await enqueueFanoutRetries(failedDeliveries);
+            queuedRetryCount = enqueueResult.enqueued;
+            unrecoveredRetryCount = enqueueResult.failed;
+
+            if (enqueueResult.failed > 0) {
+              log.error('Some failed fan-out deliveries could not be queued to SQS', undefined, {
+                roomId: targetRoomId,
+                messageId,
+                sequenceNumber: result.sequenceNumber,
+                queuedRetryCount,
+                unrecoveredRetryCount,
+                failedTargets: enqueueResult.failedItems.map((d) => describeRetryTarget(d)),
+              });
+            }
+          } catch (sqsError) {
+            unrecoveredRetryCount = failedDeliveries.length;
+            log.error(
+              'Failed to enqueue failed fan-out deliveries to SQS',
+              sqsError instanceof Error ? sqsError : new Error(String(sqsError)),
+              {
+                roomId: targetRoomId,
+                messageId,
+                sequenceNumber: result.sequenceNumber,
+                unrecoveredRetryCount,
+                failedTargets: failedDeliveries.map((d) => describeRetryTarget(d)),
+              },
+            );
+          }
+        }
       }
     }
 
@@ -355,7 +373,7 @@ export const handler: APIGatewayProxyWebsocketHandlerV2 = async (
       sequenceNumber: result.sequenceNumber,
       createdAt: result.createdAt,
       isDuplicate: result.duplicate,
-      ...(payloadCorrelationId && { correlationId }),
+      correlationId,
     };
 
     emitEmfMetrics({

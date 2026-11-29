@@ -130,6 +130,7 @@ describe('sendMessage integration (DynamoDB Local)', () => {
       sequenceNumber: 1,
       createdAt: expect.any(String),
       isDuplicate: false,
+      correlationId: 'req-1',
     });
 
     // 3. Verify DynamoDB single-table state
@@ -217,6 +218,7 @@ describe('sendMessage integration (DynamoDB Local)', () => {
       sequenceNumber: 1,
       createdAt: expect.any(String),
       isDuplicate: true,
+      correlationId: 'req-1',
     });
 
     // Sequence did not advance and no fan-out was triggered

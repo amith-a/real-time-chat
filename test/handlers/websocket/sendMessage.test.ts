@@ -355,6 +355,7 @@ describe('SendMessage Handler (sendMessage)', () => {
         sequenceNumber: 1,
         createdAt: '2026-11-24T00:00:01.000Z',
         isDuplicate: false,
+        correlationId: 'req-123',
       });
 
       expect(getUserProfileSpy).toHaveBeenCalledWith(recipientId, true);
@@ -448,6 +449,7 @@ describe('SendMessage Handler (sendMessage)', () => {
         sequenceNumber: 5,
         createdAt: '2026-11-24T00:00:01.000Z',
         isDuplicate: true,
+        correlationId: 'req-123',
       });
 
       // No fan-out on duplicate replay
@@ -538,6 +540,7 @@ describe('SendMessage Handler (sendMessage)', () => {
         sequenceNumber: 7,
         createdAt: '2026-11-24T00:00:02.000Z',
         isDuplicate: false,
+        correlationId: 'req-123',
       });
 
       expect(listConnectionsSpy).toHaveBeenCalledWith(recipientId);
@@ -701,6 +704,7 @@ describe('SendMessage Handler (sendMessage)', () => {
         sequenceNumber: 42,
         createdAt: '2026-11-24T00:00:10.000Z',
         isDuplicate: false,
+        correlationId: 'req-123',
       });
 
       expect(postSpy).toHaveBeenCalledTimes(1);
@@ -846,6 +850,7 @@ describe('SendMessage Handler (sendMessage)', () => {
         sequenceNumber: 10,
         createdAt: '2026-11-24T00:00:10.000Z',
         isDuplicate: false,
+        correlationId: 'req-123',
       });
 
       expect(postSpy).toHaveBeenCalledTimes(2);
