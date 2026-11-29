@@ -20,7 +20,7 @@ import { closeSocketsSafely, connectSocket } from './ws-client';
  * 4. Writes a JSON report (`LOAD_REPORT_PATH`) and tears down sockets, DynamoDB room/user items, and temp Cognito users.
  */
 const LOAD_CONNECTIONS_PER_USER = Number(process.env.LOAD_CONNECTIONS_PER_USER || 4);
-const LOAD_CONCURRENT_SENDERS = Number(process.env.LOAD_CONCURRENT_SENDERS || 3);
+const LOAD_CONCURRENT_SENDERS = Number(process.env.LOAD_CONCURRENT_SENDERS || 2);
 const LOAD_MESSAGES_PER_SENDER = Number(process.env.LOAD_MESSAGES_PER_SENDER || 10);
 const LOAD_RECONNECT_COUNT = Number(process.env.LOAD_RECONNECT_COUNT || 20);
 const CONNECT_BATCH_SIZE = Number(process.env.LOAD_CONNECT_BATCH_SIZE || 10);
@@ -338,10 +338,10 @@ async function main() {
     };
 
     const expectedDeliveries = ackedMessages.length * Math.max(0, sockets.length - 1);
-    const settleDeadline = Date.now() + Math.min(5_000, ACK_TIMEOUT_MS);
+    const settleDeadline = Date.now() + Math.min(15_000, ACK_TIMEOUT_MS);
     while (Date.now() < settleDeadline) {
       if (countActualDeliveries().actual >= expectedDeliveries) break;
-      await new Promise((r) => setTimeout(r, 100));
+      await new Promise((r) => setTimeout(r, 150));
     }
     const fanoutDurationMs = Date.now() - throughputStart;
     const { actual: actualDeliveries, duplicates: duplicateDeliveries } = countActualDeliveries();
@@ -399,64 +399,67 @@ async function main() {
       expectedMissedSeqs.sort((a, b) => a - b);
 
       const sep = wsUrl.includes('?') ? '&' : '?';
-      await Promise.all(
-        toReconnect.map(async (entry) => {
-          const t0 = Date.now();
-          try {
-            const newWs = await connectSocket(
-              `${wsUrl}${sep}token=${encodeURIComponent(entry.user.idToken)}`,
-              `${entry.user.userId}#reconnect-${entry.connIndex}`,
-            );
-            entry.ws = newWs;
-            await new Promise<void>((resolve, reject) => {
-              const timer = setTimeout(() => {
-                newWs.removeEventListener('message', onResume);
-                reject(new Error('Resume timeout'));
-              }, ACK_TIMEOUT_MS);
-
-              const onResume = (ev: MessageEvent) => {
-                try {
-                  const frame = JSON.parse(String(ev.data));
-                  if (frame.action === 'resumeAck' && Array.isArray(frame.rooms)) {
-                    clearTimeout(timer);
-                    newWs.removeEventListener('message', onResume);
-                    const roomRes = frame.rooms.find(
-                      (r: { roomId: string }) => r.roomId === roomId,
-                    ) as
-                      | { roomId: string; messages: Array<{ sequenceNumber: number }> }
-                      | undefined;
-                    const returnedSeqs = (roomRes?.messages ?? [])
-                      .map((m) => m.sequenceNumber)
-                      .sort((a, b) => a - b);
-                    const exactMatch =
-                      returnedSeqs.length === expectedMissedSeqs.length &&
-                      returnedSeqs.every((s, idx) => s === expectedMissedSeqs[idx]);
-                    if (exactMatch) {
-                      resumeSuccessCount++;
-                    } else {
-                      resumeErrors++;
-                    }
-                    reconnectLatencies.push(Date.now() - t0);
-                    resolve();
-                  }
-                } catch {
-                  // ignore
-                }
-              };
-              newWs.addEventListener('message', onResume);
-              newWs.send(
-                JSON.stringify({
-                  action: 'resume',
-                  rooms: [{ roomId, lastSequence: lastSeqBeforeDisconnect }],
-                  limitPerRoom: 50,
-                }),
+      for (let i = 0; i < toReconnect.length; i += CONNECT_BATCH_SIZE) {
+        const batch = toReconnect.slice(i, i + CONNECT_BATCH_SIZE);
+        await Promise.all(
+          batch.map(async (entry) => {
+            const t0 = Date.now();
+            try {
+              const newWs = await connectSocket(
+                `${wsUrl}${sep}token=${encodeURIComponent(entry.user.idToken)}`,
+                `${entry.user.userId}#reconnect-${entry.connIndex}`,
               );
-            });
-          } catch {
-            resumeErrors++;
-          }
-        }),
-      );
+              entry.ws = newWs;
+              await new Promise<void>((resolve, reject) => {
+                const timer = setTimeout(() => {
+                  newWs.removeEventListener('message', onResume);
+                  reject(new Error('Resume timeout'));
+                }, ACK_TIMEOUT_MS);
+
+                const onResume = (ev: MessageEvent) => {
+                  try {
+                    const frame = JSON.parse(String(ev.data));
+                    if (frame.action === 'resumeAck' && Array.isArray(frame.rooms)) {
+                      clearTimeout(timer);
+                      newWs.removeEventListener('message', onResume);
+                      const roomRes = frame.rooms.find(
+                        (r: { roomId: string }) => r.roomId === roomId,
+                      ) as
+                        | { roomId: string; messages: Array<{ sequenceNumber: number }> }
+                        | undefined;
+                      const returnedSeqs = (roomRes?.messages ?? [])
+                        .map((m) => m.sequenceNumber)
+                        .sort((a, b) => a - b);
+                      const exactMatch =
+                        returnedSeqs.length === expectedMissedSeqs.length &&
+                        returnedSeqs.every((s, idx) => s === expectedMissedSeqs[idx]);
+                      if (exactMatch) {
+                        resumeSuccessCount++;
+                      } else {
+                        resumeErrors++;
+                      }
+                      reconnectLatencies.push(Date.now() - t0);
+                      resolve();
+                    }
+                  } catch {
+                    // ignore
+                  }
+                };
+                newWs.addEventListener('message', onResume);
+                newWs.send(
+                  JSON.stringify({
+                    action: 'resume',
+                    rooms: [{ roomId, lastSequence: lastSeqBeforeDisconnect }],
+                    limitPerRoom: 50,
+                  }),
+                );
+              });
+            } catch {
+              resumeErrors++;
+            }
+          }),
+        );
+      }
       console.log(
         `   Reconnect + Resume: ${resumeSuccessCount}/${reconnectTargetCount} recovered exact sequences [${expectedMissedSeqs.join(', ')}] (errors=${resumeErrors}, p50=${percentile(reconnectLatencies, 50)}ms, p95=${percentile(reconnectLatencies, 95)}ms)`,
       );

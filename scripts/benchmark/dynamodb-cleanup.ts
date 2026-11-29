@@ -77,12 +77,13 @@ export async function verifyDisconnectCleanup(userIds: string[]): Promise<void> 
  */
 async function batchDeleteWithRetry(keys: Array<{ PK: string; SK: string }>): Promise<number> {
   if (keys.length === 0) return 0;
+  const uniqueKeys = Array.from(new Map(keys.map((k) => [`${k.PK}\u0000${k.SK}`, k])).values());
   const ddb = getDocClient();
   const tableName = getTableName();
   let deleted = 0;
 
-  for (let i = 0; i < keys.length; i += 25) {
-    let requests = keys.slice(i, i + 25).map((Key) => ({ DeleteRequest: { Key } }));
+  for (let i = 0; i < uniqueKeys.length; i += 25) {
+    let requests = uniqueKeys.slice(i, i + 25).map((Key) => ({ DeleteRequest: { Key } }));
     let attempt = 0;
 
     while (requests.length > 0 && attempt < 6) {
@@ -198,9 +199,16 @@ export async function cleanupBenchmarkRoom(
     keysToDelete.push(...idempKeys);
   }
 
-  // Clean up PROFILE and PRESENCE items created by $connect for ephemeral benchmark users
+  // Clean up PROFILE, PRESENCE, and any remaining CONN#/OWNER items for ephemeral benchmark users
   if (deleteEphemeralUsers) {
     for (const userId of resolvedUserIds) {
+      const userItems = await queryKeysByPk(userPartitionKey(userId));
+      for (const k of userItems) {
+        keysToDelete.push(k);
+        if (k.SK.startsWith('CONN#')) {
+          keysToDelete.push({ PK: k.SK, SK: 'OWNER' });
+        }
+      }
       keysToDelete.push(userKey(userId), presenceKey(userId));
     }
   }
