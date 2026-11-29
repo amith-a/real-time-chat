@@ -19,7 +19,7 @@ interface SocketEntry {
   user: AuthenticatedUser;
   connIndex: number;
   ws: WebSocket;
-  receivedSeqs: Set<number>;
+  receivedSeqCounts: Map<number, number>;
 }
 
 function percentile(values: number[], p: number): number {
@@ -131,7 +131,7 @@ async function main() {
             user,
             connIndex,
             ws,
-            receivedSeqs: new Set<number>(),
+            receivedSeqCounts: new Map<number, number>(),
           };
           ws.addEventListener('message', (ev) => {
             try {
@@ -141,7 +141,10 @@ async function main() {
                 data.roomId === roomId &&
                 typeof data.sequenceNumber === 'number'
               ) {
-                entry.receivedSeqs.add(data.sequenceNumber);
+                entry.receivedSeqCounts.set(
+                  data.sequenceNumber,
+                  (entry.receivedSeqCounts.get(data.sequenceNumber) ?? 0) + 1,
+                );
               }
             } catch {
               // ignore non-JSON frames
@@ -178,10 +181,10 @@ async function main() {
     const ackLatencies: number[] = [];
     const deliveryLatencies: number[] = [];
     let sendErrors = 0;
-    const ackSequences: number[] = [];
+    const ackedMessages: Array<{ sequenceNumber: number; senderSocket: SocketEntry }> = [];
 
     const sendWithAck = (entry: SocketEntry, messageId: string, body: string) =>
-      new Promise<void>((resolve, reject) => {
+      new Promise<number | undefined>((resolve, reject) => {
         const sentAt = Date.now();
         const timer = setTimeout(() => {
           entry.ws.removeEventListener('message', onMsg);
@@ -195,10 +198,9 @@ async function main() {
               clearTimeout(timer);
               entry.ws.removeEventListener('message', onMsg);
               ackLatencies.push(Date.now() - sentAt);
-              if (typeof frame.sequenceNumber === 'number') {
-                ackSequences.push(frame.sequenceNumber);
-              }
-              resolve();
+              const seq =
+                typeof frame.sequenceNumber === 'number' ? frame.sequenceNumber : undefined;
+              resolve(seq);
             }
           } catch {
             // ignore
@@ -242,7 +244,10 @@ async function main() {
           const msgId = randomUUID();
           sendStartMap.set(msgId, Date.now());
           try {
-            await sendWithAck(sender, msgId, `load-msg-${sIdx}-${m}`);
+            const seq = await sendWithAck(sender, msgId, `load-msg-${sIdx}-${m}`);
+            if (seq !== undefined) {
+              ackedMessages.push({ sequenceNumber: seq, senderSocket: sender });
+            }
           } catch {
             sendErrors++;
           }
@@ -250,14 +255,48 @@ async function main() {
       }),
     );
     const throughputDurationMs = Date.now() - throughputStart;
+
+    const countActualDeliveries = () => {
+      let actual = 0;
+      let duplicates = 0;
+      for (const msg of ackedMessages) {
+        for (const s of sockets) {
+          const count = s.receivedSeqCounts.get(msg.sequenceNumber) ?? 0;
+          if (s === msg.senderSocket) {
+            duplicates += count; // self-broadcast is never expected
+          } else if (count >= 1) {
+            actual++;
+            if (count > 1) duplicates += count - 1;
+          }
+        }
+      }
+      return { actual, duplicates };
+    };
+
+    const expectedDeliveries = ackedMessages.length * Math.max(0, sockets.length - 1);
+    const settleDeadline = Date.now() + Math.min(5_000, ACK_TIMEOUT_MS);
+    while (Date.now() < settleDeadline) {
+      if (countActualDeliveries().actual >= expectedDeliveries) break;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    const fanoutDurationMs = Date.now() - throughputStart;
+    const { actual: actualDeliveries, duplicates: duplicateDeliveries } = countActualDeliveries();
+    const missingDeliveries = Math.max(0, expectedDeliveries - actualDeliveries);
+    const deliverySuccessRatePct =
+      expectedDeliveries > 0
+        ? Number(((actualDeliveries / expectedDeliveries) * 100).toFixed(2))
+        : 0;
+
     const msgsPerSec = Number(
       ((totalMessages - sendErrors) / (throughputDurationMs / 1000)).toFixed(2),
     );
-    const deliveriesPerSec = Number((msgsPerSec * (sockets.length - 1)).toFixed(2));
+    const actualDeliveriesPerSec = Number(
+      (actualDeliveries / (fanoutDurationMs / 1000)).toFixed(2),
+    );
     const ddbQueriesPerMessage = 1 + 1 + users.length; // isMember + listRoomMembers + listUserConnections per member
 
     console.log(
-      `   Throughput: ${msgsPerSec} msg/s (${deliveriesPerSec} deliveries/s), ACK p50=${percentile(ackLatencies, 50)}ms p95=${percentile(ackLatencies, 95)}ms, Delivery p50=${percentile(deliveryLatencies, 50)}ms p95=${percentile(deliveryLatencies, 95)}ms, errors=${sendErrors}`,
+      `   Throughput: ${msgsPerSec} msg/s (${actualDeliveriesPerSec} actual deliveries/s), Deliveries: ${actualDeliveries}/${expectedDeliveries} (${deliverySuccessRatePct}%, missing=${missingDeliveries}, dup=${duplicateDeliveries}), ACK p50=${percentile(ackLatencies, 50)}ms p95=${percentile(ackLatencies, 95)}ms, Delivery p50=${percentile(deliveryLatencies, 50)}ms p95=${percentile(deliveryLatencies, 95)}ms, sendErrors=${sendErrors}`,
     );
 
     // Phase C: Reconnect & Resume recovery test
@@ -268,15 +307,25 @@ async function main() {
 
     if (reconnectTargetCount > 0) {
       console.log(`\n5. Testing reconnect + resume across ${reconnectTargetCount} connections...`);
-      const lastSeqBeforeDisconnect = ackSequences.length > 0 ? Math.max(...ackSequences) : 0;
+      const lastSeqBeforeDisconnect =
+        ackedMessages.length > 0 ? Math.max(...ackedMessages.map((m) => m.sequenceNumber)) : 0;
       const toReconnect = sockets.slice(1, 1 + reconnectTargetCount);
       await closeSocketsSafely(toReconnect.map((s) => s.ws));
 
-      // Send 3 missed messages while disconnected
+      // Send 3 missed messages while disconnected and record their exact sequence numbers
       const missedCount = 3;
+      const expectedMissedSeqs: number[] = [];
       for (let i = 0; i < missedCount; i++) {
-        await sendWithAck(senderSockets[0], randomUUID(), `missed-during-disconnect-${i}`);
+        const missedSeq = await sendWithAck(
+          senderSockets[0],
+          randomUUID(),
+          `missed-during-disconnect-${i}`,
+        );
+        if (missedSeq !== undefined) {
+          expectedMissedSeqs.push(missedSeq);
+        }
       }
+      expectedMissedSeqs.sort((a, b) => a - b);
 
       const sep = wsUrl.includes('?') ? '&' : '?';
       await Promise.all(
@@ -302,8 +351,16 @@ async function main() {
                     newWs.removeEventListener('message', onResume);
                     const roomRes = frame.rooms.find(
                       (r: { roomId: string }) => r.roomId === roomId,
-                    );
-                    if (roomRes && roomRes.messages.length >= missedCount) {
+                    ) as
+                      | { roomId: string; messages: Array<{ sequenceNumber: number }> }
+                      | undefined;
+                    const returnedSeqs = (roomRes?.messages ?? [])
+                      .map((m) => m.sequenceNumber)
+                      .sort((a, b) => a - b);
+                    const exactMatch =
+                      returnedSeqs.length === expectedMissedSeqs.length &&
+                      returnedSeqs.every((s, idx) => s === expectedMissedSeqs[idx]);
+                    if (exactMatch) {
                       resumeSuccessCount++;
                     } else {
                       resumeErrors++;
@@ -330,7 +387,7 @@ async function main() {
         }),
       );
       console.log(
-        `   Reconnect + Resume: ${resumeSuccessCount}/${reconnectTargetCount} recovered >= ${missedCount} missed messages (errors=${resumeErrors}, p50=${percentile(reconnectLatencies, 50)}ms, p95=${percentile(reconnectLatencies, 95)}ms)`,
+        `   Reconnect + Resume: ${resumeSuccessCount}/${reconnectTargetCount} recovered exact sequences [${expectedMissedSeqs.join(', ')}] (errors=${resumeErrors}, p50=${percentile(reconnectLatencies, 50)}ms, p95=${percentile(reconnectLatencies, 95)}ms)`,
       );
     }
 
@@ -355,7 +412,12 @@ async function main() {
         messagesAttempted: totalMessages,
         sendErrors,
         throughputMsgsPerSec: msgsPerSec,
-        fanoutDeliveriesPerSec: deliveriesPerSec,
+        expectedDeliveries,
+        actualDeliveries,
+        missingDeliveries,
+        duplicateDeliveries,
+        deliverySuccessRatePct,
+        actualDeliveriesPerSec,
         ackP50Ms: percentile(ackLatencies, 50),
         ackP95Ms: percentile(ackLatencies, 95),
         deliveryP50Ms: percentile(deliveryLatencies, 50),
