@@ -45,6 +45,25 @@ describe('WebSocket resume handler', () => {
     expect(res.statusCode).toBe(401);
   });
 
+  it('resolves userId from requestContext authorizer without querying getConnectionOwner', async () => {
+    const ownerSpy = vi.spyOn(repositories, 'getConnectionOwner');
+    vi.spyOn(repositories, 'isMember').mockResolvedValue(true);
+    vi.spyOn(repositories, 'listMessagesAfter').mockResolvedValue({
+      items: [],
+    });
+
+    const authEvent = makeEvent(
+      JSON.stringify({ action: 'resume', rooms: [{ roomId: 'r1', lastSequence: 10 }] }),
+    );
+    (authEvent.requestContext as unknown as { authorizer?: { userId: string } }).authorizer = {
+      userId: 'alice',
+    };
+
+    const res = (await handler(authEvent, mockContext, mockCallback)) as { statusCode: number };
+    expect(res.statusCode).toBe(200);
+    expect(ownerSpy).not.toHaveBeenCalled();
+  });
+
   it('returns 403 when user is not a member of a requested room', async () => {
     vi.spyOn(repositories, 'getConnectionOwner').mockResolvedValue('alice');
     vi.spyOn(repositories, 'isMember').mockResolvedValue(false);

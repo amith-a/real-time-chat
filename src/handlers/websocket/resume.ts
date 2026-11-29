@@ -6,6 +6,7 @@ import {
   DEFAULT_DYNAMODB_CONCURRENCY,
   ForbiddenError,
   formatResponse,
+  getAuthenticatedUser,
   getWebSocketContext,
   handleError,
   parseJsonBody,
@@ -34,7 +35,12 @@ export const handler: APIGatewayProxyWebsocketHandlerV2 = async (event, context)
       throw new BadRequestError(`Validation failed: ${issues}`);
     }
 
-    const userId = await getConnectionOwner(connectionId);
+    let userId: string | undefined;
+    try {
+      userId = getAuthenticatedUser(event).userId;
+    } catch {
+      userId = await getConnectionOwner(connectionId);
+    }
     if (!userId) {
       throw new UnauthorizedError('Connection owner could not be resolved; please reconnect');
     }
