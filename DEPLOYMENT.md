@@ -10,7 +10,7 @@ Deploy the dedicated S3 bucket used for storing Lambda deployment artifacts:
 
 ```bash
 aws cloudformation deploy \
-  --template-file infra/artifacts.yaml \
+  --template-file infra/bootstrap/artifacts.yaml \
   --stack-name realtime-chat-artifacts \
   --region ap-south-1
 ```
@@ -33,7 +33,7 @@ To deploy from GitHub Actions without storing long-lived `AWS_ACCESS_KEY_ID` / `
 
 ```bash
 aws cloudformation deploy \
-  --template-file infra/github-oidc.yaml \
+  --template-file infra/bootstrap/github-oidc.yaml \
   --stack-name realtime-chat-github-oidc \
   --parameter-overrides \
     GitHubOrg="amith-a" \
@@ -205,24 +205,41 @@ wscat -c "$WS_ENDPOINT" -H "Authorization: Bearer <COGNITO_ID_TOKEN>"
 
 ## 7. Teardown & Resource Cleanup
 
-To delete the deployed stacks and clean up AWS resources:
+To delete the deployed stacks and clean up AWS resources (reverse dependency order):
 
 ```bash
-# 1. Delete Application Stack
+# 1. Delete Application Stack first (must finish before core, because it imports core outputs)
 aws cloudformation delete-stack \
   --stack-name realtime-chat-dev \
   --region ap-south-1
 
-# Wait for deletion to complete:
 aws cloudformation wait stack-delete-complete \
   --stack-name realtime-chat-dev \
   --region ap-south-1
 
-# 2. Empty and Delete Artifacts S3 Bucket Stack (empty bucket first)
+# 2. Delete Core Stateful Stack (DynamoDB table + Cognito User Pool)
+aws cloudformation delete-stack \
+  --stack-name realtime-chat-core-dev \
+  --region ap-south-1
+
+aws cloudformation wait stack-delete-complete \
+  --stack-name realtime-chat-core-dev \
+  --region ap-south-1
+
+# 3. (Optional) Empty and Delete Artifacts S3 Bucket Stack (empty bucket first)
 BUCKET_NAME=$(aws cloudformation describe-stacks --stack-name realtime-chat-artifacts --region ap-south-1 --query "Stacks[0].Outputs[?OutputKey=='DeploymentBucketName'].OutputValue" --output text)
-aws s3 rm s3://$BUCKET_NAME --recursive
+aws s3 rm "s3://$BUCKET_NAME" --recursive --region ap-south-1
 
 aws cloudformation delete-stack \
   --stack-name realtime-chat-artifacts \
+  --region ap-south-1
+
+aws cloudformation wait stack-delete-complete \
+  --stack-name realtime-chat-artifacts \
+  --region ap-south-1
+
+# 4. (Optional) Delete GitHub Actions OIDC Stack (if deployed)
+aws cloudformation delete-stack \
+  --stack-name realtime-chat-github-oidc \
   --region ap-south-1
 ```
