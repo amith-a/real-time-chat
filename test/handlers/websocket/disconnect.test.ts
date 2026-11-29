@@ -128,6 +128,7 @@ describe('Disconnect Handler ($disconnect)', () => {
 
   it('returns 200 when authorizer user does not own the connection (safe handling)', async () => {
     process.env.TABLE_NAME = 'mock-table';
+    vi.spyOn(repos, 'getConnectionOwner').mockResolvedValueOnce('actual-owner');
     vi.spyOn(repos, 'removeConnection').mockResolvedValueOnce('NOT_FOUND_OR_CHANGED');
 
     const event = createMockEvent({
@@ -143,6 +144,7 @@ describe('Disconnect Handler ($disconnect)', () => {
 
   it('returns 200 gracefully when authorizer is present but removeConnection throws database error', async () => {
     process.env.TABLE_NAME = 'mock-table';
+    vi.spyOn(repos, 'getConnectionOwner').mockResolvedValueOnce('user-auth-fail');
     vi.spyOn(repos, 'removeConnection').mockRejectedValueOnce(
       new Error('DynamoDB cleanup failure'),
     );

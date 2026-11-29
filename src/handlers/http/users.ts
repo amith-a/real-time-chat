@@ -2,12 +2,11 @@ import type { APIGatewayProxyHandlerV2 } from 'aws-lambda';
 import { getUserProfile, searchUsers, type UserProfileItem } from '../../repositories';
 import {
   BadRequestError,
-  extractHttpCorrelationId,
+  createRequestLogger,
   formatHttpResponse,
   getHttpAuthenticatedUser,
   type HttpAuthUser,
   handleHttpError,
-  logger,
   NotFoundError,
 } from '../../shared';
 
@@ -105,13 +104,8 @@ export function encodeCursor(key?: Record<string, unknown>): string | undefined 
   return Buffer.from(JSON.stringify(key), 'utf8').toString('base64');
 }
 
-export const handler: APIGatewayProxyHandlerV2 = async (event) => {
-  const log = logger.withContext({
-    correlationId: extractHttpCorrelationId(event),
-    path: event.rawPath,
-    method: event.requestContext.http.method,
-    requestId: event.requestContext.requestId,
-  });
+export const handler: APIGatewayProxyHandlerV2 = async (event, context) => {
+  const log = createRequestLogger(event, context);
 
   try {
     const method = event.requestContext.http.method.toUpperCase();

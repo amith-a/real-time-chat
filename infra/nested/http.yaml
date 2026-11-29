@@ -20,6 +20,13 @@ Parameters:
   RoomsArtifactKey:
     Type: String
 
+Mappings:
+  EnvironmentLogLevel:
+    dev:
+      Level: INFO
+    prod:
+      Level: WARN
+
 Resources:
   HttpApi:
     Type: AWS::ApiGatewayV2::Api
@@ -138,6 +145,7 @@ Resources:
         S3Key: !Ref UsersArtifactKey
       Environment:
         Variables:
+          LOG_LEVEL: !FindInMap [EnvironmentLogLevel, !Ref Environment, Level]
           TABLE_NAME:
             Fn::ImportValue: !Sub "${Environment}-chat-table-name"
     DeletionPolicy: Delete
@@ -269,6 +277,7 @@ Resources:
         S3Key: !Ref MessagesArtifactKey
       Environment:
         Variables:
+          LOG_LEVEL: !FindInMap [EnvironmentLogLevel, !Ref Environment, Level]
           TABLE_NAME:
             Fn::ImportValue: !Sub "${Environment}-chat-table-name"
     DeletionPolicy: Delete
@@ -386,6 +395,7 @@ Resources:
         S3Key: !Ref RoomsArtifactKey
       Environment:
         Variables:
+          LOG_LEVEL: !FindInMap [EnvironmentLogLevel, !Ref Environment, Level]
           TABLE_NAME:
             Fn::ImportValue: !Sub "${Environment}-chat-table-name"
     DeletionPolicy: Delete

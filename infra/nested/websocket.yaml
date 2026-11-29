@@ -36,6 +36,13 @@ Parameters:
   FanoutReplayArtifactKey:
     Type: String
 
+Mappings:
+  EnvironmentLogLevel:
+    dev:
+      Level: INFO
+    prod:
+      Level: WARN
+
 Resources:
 
   # =========================================================================
@@ -187,6 +194,7 @@ Resources:
         S3Key: !Ref AuthorizerArtifactKey
       Environment:
         Variables:
+          LOG_LEVEL: !FindInMap [EnvironmentLogLevel, !Ref Environment, Level]
           USER_POOL_ID:
             Fn::ImportValue: !Sub "${Environment}-chat-user-pool-id"
           USER_POOL_CLIENT_ID:
@@ -296,6 +304,7 @@ Resources:
         S3Key: !Ref ConnectArtifactKey
       Environment:
         Variables:
+          LOG_LEVEL: !FindInMap [EnvironmentLogLevel, !Ref Environment, Level]
           TABLE_NAME:
             Fn::ImportValue: !Sub "${Environment}-chat-table-name"
           API_GATEWAY_MANAGEMENT_ENDPOINT: !Sub "https://${WebSocketApi}.execute-api.${AWS::Region}.${AWS::URLSuffix}/${Environment}"
@@ -431,6 +440,7 @@ Resources:
         S3Key: !Ref DisconnectArtifactKey
       Environment:
         Variables:
+          LOG_LEVEL: !FindInMap [EnvironmentLogLevel, !Ref Environment, Level]
           TABLE_NAME:
             Fn::ImportValue: !Sub "${Environment}-chat-table-name"
           API_GATEWAY_MANAGEMENT_ENDPOINT: !Sub "https://${WebSocketApi}.execute-api.${AWS::Region}.${AWS::URLSuffix}/${Environment}"
@@ -566,6 +576,7 @@ Resources:
         S3Key: !Ref DefaultArtifactKey
       Environment:
         Variables:
+          LOG_LEVEL: !FindInMap [EnvironmentLogLevel, !Ref Environment, Level]
           TABLE_NAME:
             Fn::ImportValue: !Sub "${Environment}-chat-table-name"
           API_GATEWAY_MANAGEMENT_ENDPOINT: !Sub "https://${WebSocketApi}.execute-api.${AWS::Region}.${AWS::URLSuffix}/${Environment}"
@@ -717,6 +728,7 @@ Resources:
         S3Key: !Ref SendMessageArtifactKey
       Environment:
         Variables:
+          LOG_LEVEL: !FindInMap [EnvironmentLogLevel, !Ref Environment, Level]
           TABLE_NAME:
             Fn::ImportValue: !Sub "${Environment}-chat-table-name"
           API_GATEWAY_MANAGEMENT_ENDPOINT: !Sub "https://${WebSocketApi}.execute-api.${AWS::Region}.${AWS::URLSuffix}/${Environment}"
@@ -841,6 +853,7 @@ Resources:
         S3Key: !Ref HeartbeatArtifactKey
       Environment:
         Variables:
+          LOG_LEVEL: !FindInMap [EnvironmentLogLevel, !Ref Environment, Level]
           TABLE_NAME:
             Fn::ImportValue: !Sub "${Environment}-chat-table-name"
     DeletionPolicy: Delete
@@ -980,6 +993,7 @@ Resources:
         S3Key: !Ref TypingArtifactKey
       Environment:
         Variables:
+          LOG_LEVEL: !FindInMap [EnvironmentLogLevel, !Ref Environment, Level]
           TABLE_NAME:
             Fn::ImportValue: !Sub "${Environment}-chat-table-name"
           API_GATEWAY_MANAGEMENT_ENDPOINT: !Sub "https://${WebSocketApi}.execute-api.${AWS::Region}.${AWS::URLSuffix}/${Environment}"
@@ -1101,6 +1115,7 @@ Resources:
         S3Key: !Ref ResumeArtifactKey
       Environment:
         Variables:
+          LOG_LEVEL: !FindInMap [EnvironmentLogLevel, !Ref Environment, Level]
           TABLE_NAME:
             Fn::ImportValue: !Sub "${Environment}-chat-table-name"
     DeletionPolicy: Delete
@@ -1241,6 +1256,7 @@ Resources:
         S3Key: !Ref SweeperArtifactKey
       Environment:
         Variables:
+          LOG_LEVEL: !FindInMap [EnvironmentLogLevel, !Ref Environment, Level]
           TABLE_NAME:
             Fn::ImportValue: !Sub "${Environment}-chat-table-name"
           API_GATEWAY_MANAGEMENT_ENDPOINT: !Sub "https://${WebSocketApi}.execute-api.${AWS::Region}.${AWS::URLSuffix}/${Environment}"
@@ -1254,7 +1270,7 @@ Resources:
       Name: !Sub "${ParentStackName}-sweeper-schedule"
       Description: "Periodic stale connection and presence sweeper (5 minutes)"
       ScheduleExpression: "rate(5 minutes)"
-      State: DISABLED
+      State: ENABLED
       Targets:
         - Arn: !GetAtt SweeperFunction.Arn
           Id: SweeperLambdaTarget
@@ -1409,6 +1425,7 @@ Resources:
         S3Key: !Ref FanoutRetryArtifactKey
       Environment:
         Variables:
+          LOG_LEVEL: !FindInMap [EnvironmentLogLevel, !Ref Environment, Level]
           TABLE_NAME:
             Fn::ImportValue: !Sub "${Environment}-chat-table-name"
           API_GATEWAY_MANAGEMENT_ENDPOINT: !Sub "https://${WebSocketApi}.execute-api.${AWS::Region}.${AWS::URLSuffix}/${Environment}"
@@ -1543,6 +1560,7 @@ Resources:
         S3Key: !Ref FanoutReplayArtifactKey
       Environment:
         Variables:
+          LOG_LEVEL: !FindInMap [EnvironmentLogLevel, !Ref Environment, Level]
           TABLE_NAME:
             Fn::ImportValue: !Sub "${Environment}-chat-table-name"
           API_GATEWAY_MANAGEMENT_ENDPOINT: !Sub "https://${WebSocketApi}.execute-api.${AWS::Region}.${AWS::URLSuffix}/${Environment}"
@@ -1602,3 +1620,7 @@ Outputs:
   FanoutRetryDLQName:
     Description: Name of the SQS Fan-out Dead-Letter Queue
     Value: !GetAtt FanoutRetryDLQ.QueueName
+
+  DisconnectLogGroupName:
+    Description: LogGroup name for Disconnect Lambda
+    Value: !Ref DisconnectLogGroup

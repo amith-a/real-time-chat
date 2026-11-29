@@ -6,6 +6,7 @@ import { handler as sendMessageHandler } from '../src/handlers/websocket/sendMes
 import * as repositories from '../src/repositories';
 import * as shared from '../src/shared';
 import {
+  createRequestLogger,
   emitEmfMetrics,
   extractHttpCorrelationId,
   extractWebSocketCorrelationId,
@@ -62,6 +63,27 @@ describe('Observability: Correlation IDs, X-Ray Trace Context & EMF Metrics', ()
     const event = createMockEvent({ routeKey: 'sendMessage', connectionId: 'conn-1' });
     expect(extractWebSocketCorrelationId(event, 'client-corr-99')).toBe('client-corr-99');
     expect(extractWebSocketCorrelationId(event)).toBe('req-123');
+  });
+
+  it('createRequestLogger binds requestId, awsRequestId, connectionId, routeKey, and userId for WebSocket events', () => {
+    const stdoutSpy = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+    const event = createMockEvent({
+      routeKey: 'sendMessage',
+      connectionId: 'conn-ws-1',
+      authorizer: { userId: 'alice' },
+    });
+    const log = createRequestLogger(event, { awsRequestId: 'lambda-aws-req-1' } as never);
+    log.info('WS log');
+
+    const entry = JSON.parse(String(stdoutSpy.mock.calls[0][0]));
+    expect(entry.context).toMatchObject({
+      correlationId: 'req-123',
+      requestId: 'req-123',
+      awsRequestId: 'lambda-aws-req-1',
+      connectionId: 'conn-ws-1',
+      routeKey: 'sendMessage',
+      userId: 'alice',
+    });
   });
 
   it('attaches X-Ray _X_AMZN_TRACE_ID automatically to structured logs', () => {

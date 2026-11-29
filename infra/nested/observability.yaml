@@ -39,6 +39,9 @@ Parameters:
   FanoutRetryDLQName:
     Type: String
 
+  DisconnectLogGroupName:
+    Type: String
+
 Resources:
   ObservabilityDashboard:
     Type: AWS::CloudWatch::Dashboard
@@ -153,6 +156,31 @@ Resources:
           Value: !Ref FanoutRetryDLQName
       Statistic: Maximum
       Period: 60
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+
+  PresenceInvariantMetricFilter:
+    Type: AWS::Logs::MetricFilter
+    Properties:
+      LogGroupName: !Ref DisconnectLogGroupName
+      FilterPattern: '{ $.context.event = "presence_invariant_violation" }'
+      MetricTransformations:
+        - MetricNamespace: !Sub "RealTimeChat/${Environment}"
+          MetricName: PresenceInvariantViolations
+          MetricValue: "1"
+          DefaultValue: 0
+
+  PresenceInvariantAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub "${ParentStackName}-presence-invariant"
+      AlarmDescription: Alerts when a presence counter invariant violation is logged
+      Namespace: !Sub "RealTimeChat/${Environment}"
+      MetricName: PresenceInvariantViolations
+      Statistic: Sum
+      Period: 300
       EvaluationPeriods: 1
       Threshold: 1
       ComparisonOperator: GreaterThanOrEqualToThreshold

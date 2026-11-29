@@ -126,7 +126,7 @@ export async function postToConnection(input: PostToConnectionInput): Promise<bo
           logger.error(
             'Failed to prune stale connection',
             cleanupError instanceof Error ? cleanupError : new Error(String(cleanupError)),
-            { connectionId, userId },
+            { event: 'presence_invariant_violation', connectionId, userId },
           );
         }
       }

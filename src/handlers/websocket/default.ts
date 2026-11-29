@@ -1,17 +1,14 @@
 import type { APIGatewayProxyWebsocketHandlerV2 } from 'aws-lambda';
 import {
+  createRequestLogger,
   formatResponse,
   getRouteKey,
   getWebSocketContext,
   handleError,
-  logger,
 } from '../../shared';
 
-export const handler: APIGatewayProxyWebsocketHandlerV2 = async (event) => {
-  const log = logger.withContext({
-    connectionId: event.requestContext.connectionId,
-    routeKey: getRouteKey(event),
-  });
+export const handler: APIGatewayProxyWebsocketHandlerV2 = async (event, context) => {
+  const log = createRequestLogger(event, context, getRouteKey(event));
 
   try {
     getWebSocketContext(event);

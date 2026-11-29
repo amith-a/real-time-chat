@@ -8,13 +8,13 @@ import {
 import {
   BadRequestError,
   checkConnectionRateLimit,
+  createRequestLogger,
   DEFAULT_DYNAMODB_CONCURRENCY,
   DEFAULT_GATEWAY_CONCURRENCY,
   ForbiddenError,
   formatResponse,
   getWebSocketContext,
   handleError,
-  logger,
   parseJsonBody,
   pMap,
   pMapSettled,
@@ -29,11 +29,8 @@ import {
  * Ephemeral typing indicator handler.
  * Never persists typing state to DynamoDB; fans out directly to active room members.
  */
-export const handler: APIGatewayProxyWebsocketHandlerV2 = async (event) => {
-  const log = logger.withContext({
-    connectionId: event.requestContext?.connectionId,
-    routeKey: event.requestContext?.routeKey || 'typing',
-  });
+export const handler: APIGatewayProxyWebsocketHandlerV2 = async (event, context) => {
+  const log = createRequestLogger(event, context, 'typing');
 
   try {
     const { connectionId, domainName, stage } = getWebSocketContext(event);

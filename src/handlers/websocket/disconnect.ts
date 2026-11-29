@@ -2,26 +2,22 @@ import type { APIGatewayProxyWebsocketHandlerV2 } from 'aws-lambda';
 import { getConnectionOwner, getPresence, removeConnection } from '../../repositories';
 import {
   broadcastPresenceChange,
+  createRequestLogger,
   emitEmfMetrics,
   extractWebSocketCorrelationId,
   formatResponse,
   getWebSocketContext,
   handleError,
-  logger,
 } from '../../shared';
 
-export const handler: APIGatewayProxyWebsocketHandlerV2 = async (event) => {
+export const handler: APIGatewayProxyWebsocketHandlerV2 = async (event, context) => {
   const correlationId = extractWebSocketCorrelationId(event);
-  const log = logger.withContext({
-    correlationId,
-    connectionId: event.requestContext.connectionId,
-    routeKey: '$disconnect',
-  });
+  const log = createRequestLogger(event, context, '$disconnect');
 
   try {
     const { connectionId } = getWebSocketContext(event);
 
-    log.info('WebSocket client disconnected');
+    log.info('WebSocket client disconnected', { event: 'disconnect' });
 
     // Only attempt database cleanup if TABLE_NAME is configured
     if (process.env.TABLE_NAME) {
@@ -58,7 +54,7 @@ export const handler: APIGatewayProxyWebsocketHandlerV2 = async (event) => {
         log.error(
           'Failed to remove connection during $disconnect; leaving to sweeper',
           dbError instanceof Error ? dbError : new Error(String(dbError)),
-          { connectionId },
+          { event: 'presence_invariant_violation', connectionId },
         );
       }
     }

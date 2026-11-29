@@ -2,21 +2,18 @@ import type { APIGatewayProxyWebsocketHandlerV2 } from 'aws-lambda';
 import { getConnectionOwner, updateHeartbeat } from '../../repositories';
 import {
   BadRequestError,
+  createRequestLogger,
   formatResponse,
   getWebSocketContext,
   HEARTBEAT_INTERVAL_MS,
   type HeartbeatAckPayload,
   handleError,
   heartbeatSchema,
-  logger,
   parseJsonBody,
 } from '../../shared';
 
-export const handler: APIGatewayProxyWebsocketHandlerV2 = async (event) => {
-  const log = logger.withContext({
-    connectionId: event.requestContext?.connectionId,
-    routeKey: event.requestContext?.routeKey || 'heartbeat',
-  });
+export const handler: APIGatewayProxyWebsocketHandlerV2 = async (event, context) => {
+  const log = createRequestLogger(event, context, 'heartbeat');
 
   try {
     const { connectionId } = getWebSocketContext(event);
