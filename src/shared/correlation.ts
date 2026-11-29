@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import type { APIGatewayProxyEventV2, APIGatewayProxyWebsocketEventV2 } from 'aws-lambda';
+import type { APIGatewayProxyEventV2, APIGatewayProxyWebsocketEventV2, Context } from 'aws-lambda';
+import { type Logger, logger } from './logger';
 
 const CORRELATION_HEADER_KEYS = ['x-correlation-id', 'x-request-id'] as const;
 
@@ -32,4 +33,58 @@ export function extractWebSocketCorrelationId(
     return payloadCorrelationId.trim().slice(0, 128);
   }
   return event.requestContext?.requestId || event.requestContext?.connectionId || randomUUID();
+}
+
+function isWebSocketEvent(
+  event: APIGatewayProxyEventV2 | APIGatewayProxyWebsocketEventV2,
+): event is APIGatewayProxyWebsocketEventV2 {
+  const rc = event.requestContext as { connectionId?: unknown; http?: unknown } | undefined;
+  return Boolean(rc && !rc.http && ('connectionId' in rc || 'routeKey' in rc));
+}
+
+/**
+ * Creates a request-scoped Logger binding `correlationId`, `requestId`, `awsRequestId`,
+ * and transport-specific fields (`connectionId`/`routeKey`/`userId` or `path`/`method`).
+ */
+export function createRequestLogger(
+  event: APIGatewayProxyEventV2 | APIGatewayProxyWebsocketEventV2,
+  context?: Context,
+  defaultRouteKey?: string,
+): Logger {
+  const awsRequestId = context?.awsRequestId;
+
+  if (isWebSocketEvent(event)) {
+    const rc = event.requestContext as
+      | {
+          connectionId?: string;
+          routeKey?: string;
+          requestId?: string;
+          authorizer?: { userId?: string; principalId?: string };
+        }
+      | undefined;
+    const userId = rc?.authorizer?.userId || rc?.authorizer?.principalId;
+    return logger.withContext({
+      correlationId: extractWebSocketCorrelationId(event),
+      ...(rc?.requestId && { requestId: rc.requestId }),
+      ...(awsRequestId && { awsRequestId }),
+      connectionId: rc?.connectionId,
+      routeKey: rc?.routeKey || defaultRouteKey,
+      ...(userId && { userId }),
+    });
+  }
+
+  const httpEvent = event as APIGatewayProxyEventV2;
+  const jwtClaims = (
+    httpEvent.requestContext as { authorizer?: { jwt?: { claims?: { sub?: string } } } } | undefined
+  )?.authorizer?.jwt?.claims;
+  const userId = typeof jwtClaims?.sub === 'string' ? jwtClaims.sub : undefined;
+
+  return logger.withContext({
+    correlationId: extractHttpCorrelationId(httpEvent),
+    path: httpEvent.rawPath,
+    method: httpEvent.requestContext?.http?.method,
+    requestId: httpEvent.requestContext?.requestId,
+    ...(awsRequestId && { awsRequestId }),
+    ...(userId && { userId }),
+  });
 }

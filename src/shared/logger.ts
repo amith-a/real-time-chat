@@ -20,10 +20,16 @@ function shouldLog(level: LogLevel): boolean {
   return LOG_LEVEL_PRIORITY[level] >= threshold;
 }
 
-const SENSITIVE_KEY_REGEX = /token|secret|password|authorization|api[-_]?key|cookie|credential/i;
+const SENSITIVE_KEY_REGEX =
+  /token|secret|password|authorization|api[-_]?key|cookie|credential|email|content|body/i;
 
 const TOKEN_URL_REGEX =
   /([?&](?:id_?token|access_?token|refresh_?token|token|authorization)=)[^&\s"]+/gi;
+
+const JWT_REGEX = /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g;
+
+export const MAX_LOG_STRING_LENGTH = 8192;
+export const MAX_LOG_ARRAY_LENGTH = 50;
 
 /**
  * Recursively sanitizes data before logging.
@@ -36,7 +42,13 @@ const TOKEN_URL_REGEX =
  */
 export function sanitize(data: unknown, seen = new WeakSet<object>()): unknown {
   if (typeof data === 'string') {
-    return data.replace(TOKEN_URL_REGEX, '$1[REDACTED]');
+    const redacted = data
+      .replace(TOKEN_URL_REGEX, '$1[REDACTED]')
+      .replace(JWT_REGEX, '[REDACTED_JWT]');
+    if (redacted.length > MAX_LOG_STRING_LENGTH) {
+      return `${redacted.slice(0, MAX_LOG_STRING_LENGTH)}... [truncated]`;
+    }
+    return redacted;
   }
 
   if (typeof data === 'bigint') {
@@ -59,10 +71,24 @@ export function sanitize(data: unknown, seen = new WeakSet<object>()): unknown {
     }
 
     if (data instanceof Error) {
+      const errObj = data as Error & {
+        code?: unknown;
+        statusCode?: unknown;
+        details?: unknown;
+        $metadata?: unknown;
+        CancellationReasons?: unknown;
+      };
       return {
         name: sanitize(data.name, seen),
         message: sanitize(data.message, seen),
         stack: sanitize(data.stack, seen),
+        ...(errObj.code !== undefined && { code: sanitize(errObj.code, seen) }),
+        ...(errObj.statusCode !== undefined && { statusCode: sanitize(errObj.statusCode, seen) }),
+        ...(errObj.details !== undefined && { details: sanitize(errObj.details, seen) }),
+        ...(errObj.$metadata !== undefined && { $metadata: sanitize(errObj.$metadata, seen) }),
+        ...(errObj.CancellationReasons !== undefined && {
+          CancellationReasons: sanitize(errObj.CancellationReasons, seen),
+        }),
         ...(data.cause !== undefined && {
           cause: sanitize(data.cause, seen),
         }),
@@ -70,6 +96,11 @@ export function sanitize(data: unknown, seen = new WeakSet<object>()): unknown {
     }
 
     if (Array.isArray(data)) {
+      if (data.length > MAX_LOG_ARRAY_LENGTH) {
+        const sliced = data.slice(0, MAX_LOG_ARRAY_LENGTH).map((item) => sanitize(item, seen));
+        sliced.push(`... [truncated ${data.length - MAX_LOG_ARRAY_LENGTH} more items]`);
+        return sliced;
+      }
       return data.map((item) => sanitize(item, seen));
     }
 
@@ -94,6 +125,11 @@ export interface LogEntry {
     name: string;
     message: string;
     stack?: string;
+    code?: unknown;
+    statusCode?: unknown;
+    details?: unknown;
+    $metadata?: unknown;
+    CancellationReasons?: unknown;
     cause?: unknown;
   };
 }

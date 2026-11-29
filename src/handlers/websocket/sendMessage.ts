@@ -16,6 +16,7 @@ import {
 import {
   BadRequestError,
   checkConnectionRateLimit,
+  createRequestLogger,
   DEFAULT_DYNAMODB_CONCURRENCY,
   DEFAULT_GATEWAY_CONCURRENCY,
   emitEmfMetrics,
@@ -27,7 +28,6 @@ import {
   getAuthenticatedUser,
   getWebSocketContext,
   handleError,
-  logger,
   type MessageAckPayload,
   type MessageDeliveryPayload,
   parseJsonBody,
@@ -45,11 +45,7 @@ export const handler: APIGatewayProxyWebsocketHandlerV2 = async (
   context?: Context,
 ): Promise<APIGatewayProxyResultV2> => {
   let correlationId = extractWebSocketCorrelationId(event);
-  let log = logger.withContext({
-    correlationId,
-    connectionId: event.requestContext?.connectionId,
-    routeKey: event.requestContext?.routeKey || 'sendMessage',
-  });
+  let log = createRequestLogger(event, context, 'sendMessage');
 
   try {
     const { connectionId, domainName, stage } = getWebSocketContext(event);
@@ -378,6 +374,7 @@ export const handler: APIGatewayProxyWebsocketHandlerV2 = async (
     });
 
     log.info('Message processed successfully', {
+      event: 'fanout_complete',
       senderId,
       roomId: targetRoomId,
       sequenceNumber: result.sequenceNumber,

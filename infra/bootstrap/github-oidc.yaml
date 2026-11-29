@@ -242,6 +242,9 @@ Resources:
                   - logs:DeleteLogGroup
                   - logs:PutRetentionPolicy
                   - logs:DeleteRetentionPolicy
+                  - logs:PutMetricFilter
+                  - logs:DeleteMetricFilter
+                  - logs:DescribeMetricFilters
                   - logs:TagLogGroup
                   - logs:TagResource
                   - logs:UntagResource

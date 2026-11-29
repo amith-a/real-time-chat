@@ -123,6 +123,7 @@ Resources:
         RoomsFunctionName: !GetAtt HttpStack.Outputs.RoomsFunctionName
         FanoutRetryQueueName: !GetAtt WebSocketStack.Outputs.FanoutRetryQueueName
         FanoutRetryDLQName: !GetAtt WebSocketStack.Outputs.FanoutRetryDLQName
+        DisconnectLogGroupName: !GetAtt WebSocketStack.Outputs.DisconnectLogGroupName
     DeletionPolicy: Delete
     UpdateReplacePolicy: Delete
 

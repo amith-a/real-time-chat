@@ -2,22 +2,18 @@ import type { APIGatewayProxyWebsocketHandlerV2 } from 'aws-lambda';
 import { ensureUserProfile, registerConnection } from '../../repositories';
 import {
   broadcastPresenceChange,
+  createRequestLogger,
   emitEmfMetrics,
   extractWebSocketCorrelationId,
   formatResponse,
   getAuthenticatedUser,
   getWebSocketContext,
   handleError,
-  logger,
 } from '../../shared';
 
-export const handler: APIGatewayProxyWebsocketHandlerV2 = async (event) => {
+export const handler: APIGatewayProxyWebsocketHandlerV2 = async (event, context) => {
   const correlationId = extractWebSocketCorrelationId(event);
-  const log = logger.withContext({
-    correlationId,
-    connectionId: event.requestContext?.connectionId,
-    routeKey: '$connect',
-  });
+  const log = createRequestLogger(event, context, '$connect');
 
   try {
     const { connectionId } = getWebSocketContext(event);
@@ -57,6 +53,7 @@ export const handler: APIGatewayProxyWebsocketHandlerV2 = async (event) => {
     }
 
     log.info('WebSocket client connected', {
+      event: 'connect',
       userId,
       duplicate: !result.registered,
     });

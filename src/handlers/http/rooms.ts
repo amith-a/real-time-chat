@@ -14,12 +14,11 @@ import {
 } from '../../repositories';
 import {
   BadRequestError,
-  extractHttpCorrelationId,
+  createRequestLogger,
   ForbiddenError,
   formatHttpResponse,
   getHttpAuthenticatedUser,
   handleHttpError,
-  logger,
   NotFoundError,
   parseJsonBody,
 } from '../../shared';
@@ -125,13 +124,8 @@ interface AddMemberBody {
   role?: MemberRole;
 }
 
-export const handler: APIGatewayProxyHandlerV2 = async (event) => {
-  const log = logger.withContext({
-    correlationId: extractHttpCorrelationId(event),
-    path: event.rawPath,
-    method: event.requestContext.http.method,
-    requestId: event.requestContext.requestId,
-  });
+export const handler: APIGatewayProxyHandlerV2 = async (event, context) => {
+  const log = createRequestLogger(event, context);
 
   try {
     const method = event.requestContext.http.method.toUpperCase();

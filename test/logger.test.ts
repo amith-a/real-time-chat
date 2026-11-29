@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { Logger, sanitize } from '../src/shared';
+import {
+  InternalServerError,
+  Logger,
+  MAX_LOG_ARRAY_LENGTH,
+  MAX_LOG_STRING_LENGTH,
+  sanitize,
+} from '../src/shared';
 
 describe('sanitize', () => {
   it('redacts sensitive object keys', () => {
@@ -132,5 +138,57 @@ describe('sanitize', () => {
         process.env.LOG_LEVEL = origLevel;
       }
     }
+  });
+
+  it('preserves AppError and AWS SDK error metadata while redacting sensitive details', () => {
+    const appErr = new InternalServerError('Presence invariant violated', {
+      userId: 'u1',
+      email: 'u1@example.com',
+      reasons: ['ConditionalCheckFailed'],
+    });
+    const sdkErr = Object.assign(appErr, {
+      $metadata: { httpStatusCode: 400, requestId: 'aws-req-1' },
+      CancellationReasons: [{ Code: 'ConditionalCheckFailed', Message: 'Failed' }],
+    });
+
+    const sanitized = sanitize(sdkErr) as Record<string, unknown>;
+    expect(sanitized.code).toBe('INTERNAL_ERROR');
+    expect(sanitized.statusCode).toBe(500);
+    expect(sanitized.details).toEqual({
+      userId: 'u1',
+      email: '[REDACTED]',
+      reasons: ['ConditionalCheckFailed'],
+    });
+    expect(sanitized.$metadata).toEqual({ httpStatusCode: 400, requestId: 'aws-req-1' });
+    expect(sanitized.CancellationReasons).toEqual([
+      { Code: 'ConditionalCheckFailed', Message: 'Failed' },
+    ]);
+  });
+
+  it('redacts email/content/body keys and raw JWTs in free text', () => {
+    const jwt = 'eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJ1c2VyLTEifQ.signature1234567890';
+    const sanitized = sanitize({
+      email: 'alice@example.com',
+      content: 'secret message',
+      body: 'hello world',
+      note: `Bearer ${jwt} failed`,
+    }) as Record<string, unknown>;
+
+    expect(sanitized.email).toBe('[REDACTED]');
+    expect(sanitized.content).toBe('[REDACTED]');
+    expect(sanitized.body).toBe('[REDACTED]');
+    expect(sanitized.note).toBe('Bearer [REDACTED_JWT] failed');
+  });
+
+  it('truncates oversized strings and caps long arrays', () => {
+    const longString = 'x'.repeat(MAX_LOG_STRING_LENGTH + 500);
+    const sanitizedStr = sanitize(longString) as string;
+    expect(sanitizedStr.length).toBeLessThan(MAX_LOG_STRING_LENGTH + 30);
+    expect(sanitizedStr.endsWith('... [truncated]')).toBe(true);
+
+    const longArray = Array.from({ length: MAX_LOG_ARRAY_LENGTH + 15 }, (_, i) => i);
+    const sanitizedArr = sanitize(longArray) as unknown[];
+    expect(sanitizedArr).toHaveLength(MAX_LOG_ARRAY_LENGTH + 1);
+    expect(sanitizedArr[MAX_LOG_ARRAY_LENGTH]).toBe('... [truncated 15 more items]');
   });
 });

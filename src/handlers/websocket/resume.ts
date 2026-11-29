@@ -2,12 +2,12 @@ import type { APIGatewayProxyWebsocketHandlerV2 } from 'aws-lambda';
 import { getConnectionOwner, isMember, listMessagesAfter } from '../../repositories';
 import {
   BadRequestError,
+  createRequestLogger,
   DEFAULT_DYNAMODB_CONCURRENCY,
   ForbiddenError,
   formatResponse,
   getWebSocketContext,
   handleError,
-  logger,
   parseJsonBody,
   pMap,
   type ResumeAckPayload,
@@ -21,11 +21,8 @@ import {
  * Queries missed messages after `lastSequence` for each requested room using
  * bounded `SK BETWEEN MSG#<N+1> AND MSG#9999999999` range queries.
  */
-export const handler: APIGatewayProxyWebsocketHandlerV2 = async (event) => {
-  const log = logger.withContext({
-    connectionId: event.requestContext?.connectionId,
-    routeKey: event.requestContext?.routeKey || 'resume',
-  });
+export const handler: APIGatewayProxyWebsocketHandlerV2 = async (event, context) => {
+  const log = createRequestLogger(event, context, 'resume');
 
   try {
     const { connectionId } = getWebSocketContext(event);
