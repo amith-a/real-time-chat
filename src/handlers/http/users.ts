@@ -94,6 +94,10 @@ export function decodeCursor(cursor?: string): Record<string, unknown> | undefin
     );
   }
 
+  if (key.GSI1PK !== 'USERS' || !(key.PK as string).startsWith('USER#')) {
+    throw new BadRequestError('Invalid pagination cursor: invalid user directory key scope');
+  }
+
   return key;
 }
 
@@ -137,9 +141,16 @@ export const handler: APIGatewayProxyHandlerV2 = async (event, context) => {
 
     // 2. GET /users/{userId}
     if (pathUserId) {
-      const profile = await getUserProfile(pathUserId);
+      const targetUserId = pathUserId.trim();
+      if (!targetUserId) {
+        throw new BadRequestError('userId is required');
+      }
+      if (targetUserId.includes('#')) {
+        throw new BadRequestError('userId must not contain "#"');
+      }
+      const profile = await getUserProfile(targetUserId);
       if (!profile) {
-        throw new NotFoundError(`User ${pathUserId} not found`);
+        throw new NotFoundError(`User ${targetUserId} not found`);
       }
       return formatHttpResponse(200, toPublicUserDto(profile));
     }

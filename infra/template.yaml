@@ -124,6 +124,7 @@ Resources:
         FanoutRetryQueueName: !GetAtt WebSocketStack.Outputs.FanoutRetryQueueName
         FanoutRetryDLQName: !GetAtt WebSocketStack.Outputs.FanoutRetryDLQName
         DisconnectLogGroupName: !GetAtt WebSocketStack.Outputs.DisconnectLogGroupName
+        SendMessageLogGroupName: !GetAtt WebSocketStack.Outputs.SendMessageLogGroupName
     DeletionPolicy: Delete
     UpdateReplacePolicy: Delete
 

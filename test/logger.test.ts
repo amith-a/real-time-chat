@@ -171,12 +171,16 @@ describe('sanitize', () => {
       email: 'alice@example.com',
       content: 'secret message',
       body: 'hello world',
+      bodyPreview: '{"invalid":',
+      contentType: 'application/json',
       note: `Bearer ${jwt} failed`,
     }) as Record<string, unknown>;
 
     expect(sanitized.email).toBe('[REDACTED]');
     expect(sanitized.content).toBe('[REDACTED]');
     expect(sanitized.body).toBe('[REDACTED]');
+    expect(sanitized.bodyPreview).toBe('{"invalid":');
+    expect(sanitized.contentType).toBe('application/json');
     expect(sanitized.note).toBe('Bearer [REDACTED_JWT] failed');
   });
 

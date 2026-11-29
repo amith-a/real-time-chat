@@ -393,6 +393,26 @@ export async function addMember(input: AddMemberInput): Promise<AddMemberResult>
   const newMembership = buildMembership(userId, roomId, role, now);
   const { PK: adminPK, SK: adminSK } = membershipKeys(addedBy, roomId);
 
+  let legacyAdminCount: number | undefined;
+  if (role === 'ADMIN' && room.adminCount === undefined) {
+    const existingMembers = await listRoomMembers(roomId);
+    legacyAdminCount = existingMembers.filter((m) => m.role === 'ADMIN').length;
+  }
+
+  const updateExpression =
+    role === 'ADMIN'
+      ? legacyAdminCount !== undefined
+        ? 'SET memberCount = if_not_exists(memberCount, :zero) + :inc, adminCount = :nextAdminCount'
+        : 'SET memberCount = if_not_exists(memberCount, :zero) + :inc, adminCount = adminCount + :inc'
+      : 'SET memberCount = if_not_exists(memberCount, :zero) + :inc';
+
+  const updateValues: Record<string, unknown> = {
+    ':zero': 0,
+    ':inc': 1,
+    ':maxMembers': MAX_GROUP_ROOM_MEMBERS,
+    ...(legacyAdminCount !== undefined && { ':nextAdminCount': legacyAdminCount + 1 }),
+  };
+
   const transactItems: NonNullable<TransactWriteCommandInput['TransactItems']> = [
     {
       Put: {
@@ -405,17 +425,10 @@ export async function addMember(input: AddMemberInput): Promise<AddMemberResult>
       Update: {
         TableName: table,
         Key: roomMetaKey(roomId),
-        UpdateExpression:
-          role === 'ADMIN'
-            ? 'SET memberCount = if_not_exists(memberCount, :zero) + :inc, adminCount = if_not_exists(adminCount, :zero) + :inc'
-            : 'SET memberCount = if_not_exists(memberCount, :zero) + :inc',
+        UpdateExpression: updateExpression,
         ConditionExpression:
           'attribute_exists(PK) AND (attribute_not_exists(memberCount) OR memberCount < :maxMembers)',
-        ExpressionAttributeValues: {
-          ':zero': 0,
-          ':inc': 1,
-          ':maxMembers': MAX_GROUP_ROOM_MEMBERS,
-        },
+        ExpressionAttributeValues: updateValues,
       },
     },
     {
@@ -569,7 +582,11 @@ export async function removeMember(input: RemoveMemberInput): Promise<{ success:
         if (!currentRoom) {
           throw new NotFoundError(`Room ${roomId} not found`);
         }
-        if (currentRoom.memberCount !== undefined && currentRoom.memberCount <= 1) {
+        if (
+          !isRemovingAdmin ||
+          currentRoom.memberCount === undefined ||
+          currentRoom.memberCount <= 1
+        ) {
           throw new BadRequestError('Cannot remove the last member of a group room');
         }
         throw new BadRequestError('Cannot remove the last admin of a group room');

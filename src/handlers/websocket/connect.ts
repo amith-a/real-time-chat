@@ -13,7 +13,7 @@ import {
 
 export const handler: APIGatewayProxyWebsocketHandlerV2 = async (event, context) => {
   const correlationId = extractWebSocketCorrelationId(event);
-  const log = createRequestLogger(event, context, '$connect');
+  const log = createRequestLogger(event, context, '$connect', correlationId);
 
   try {
     const { connectionId } = getWebSocketContext(event);

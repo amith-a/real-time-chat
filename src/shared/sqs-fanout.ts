@@ -2,6 +2,7 @@ import {
   SQSClient as AwsSQSClient,
   ChangeMessageVisibilityCommand,
   SendMessageBatchCommand,
+  type SendMessageBatchCommandOutput,
   type SQSClient,
 } from '@aws-sdk/client-sqs';
 import { z } from 'zod';
@@ -131,22 +132,51 @@ export async function enqueueFanoutRetries(
         await sleep(delayMs);
       }
 
-      const result = await client.send(
-        new SendMessageBatchCommand({
-          QueueUrl: queueUrl,
-          Entries: pending.map((entry) => ({
-            Id: entry.id,
-            MessageBody: JSON.stringify(entry.item),
-            MessageAttributes: {
-              roomId: { DataType: 'String', StringValue: entry.item.roomId },
-              messageId: { DataType: 'String', StringValue: entry.item.messageId },
-              ...(entry.item.correlationId && {
-                correlationId: { DataType: 'String', StringValue: entry.item.correlationId },
-              }),
-            },
-          })),
-        }),
-      );
+      let result: SendMessageBatchCommandOutput;
+
+      try {
+        result = await client.send(
+          new SendMessageBatchCommand({
+            QueueUrl: queueUrl,
+            Entries: pending.map((entry) => ({
+              Id: entry.id,
+              MessageBody: JSON.stringify(entry.item),
+              MessageAttributes: {
+                roomId: { DataType: 'String', StringValue: entry.item.roomId },
+                messageId: { DataType: 'String', StringValue: entry.item.messageId },
+                ...(entry.item.correlationId && {
+                  correlationId: { DataType: 'String', StringValue: entry.item.correlationId },
+                }),
+              },
+            })),
+          }),
+        );
+      } catch (sendError) {
+        if (attempt < maxBatchRetries) {
+          logger.warn('SQS SendMessageBatch request failed; retrying batch', {
+            queueUrl,
+            attempt: attempt + 1,
+            pendingCount: pending.length,
+            error: sendError instanceof Error ? sendError.message : String(sendError),
+          });
+          continue;
+        }
+
+        for (const entry of pending) {
+          failedItems.push(entry.item);
+        }
+        logger.error(
+          'SQS SendMessageBatch exhausted retries; leaving entries unqueued',
+          sendError instanceof Error ? sendError : new Error(String(sendError)),
+          {
+            queueUrl,
+            failedCount: pending.length,
+            connectionIds: pending.map((e) => e.item.connectionId),
+          },
+        );
+        pending = [];
+        break;
+      }
 
       enqueued += result.Successful?.length ?? 0;
 

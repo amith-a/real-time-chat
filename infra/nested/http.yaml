@@ -145,6 +145,7 @@ Resources:
         S3Key: !Ref UsersArtifactKey
       Environment:
         Variables:
+          ENVIRONMENT: !Ref Environment
           LOG_LEVEL: !FindInMap [EnvironmentLogLevel, !Ref Environment, Level]
           TABLE_NAME:
             Fn::ImportValue: !Sub "${Environment}-chat-table-name"
@@ -277,6 +278,7 @@ Resources:
         S3Key: !Ref MessagesArtifactKey
       Environment:
         Variables:
+          ENVIRONMENT: !Ref Environment
           LOG_LEVEL: !FindInMap [EnvironmentLogLevel, !Ref Environment, Level]
           TABLE_NAME:
             Fn::ImportValue: !Sub "${Environment}-chat-table-name"
@@ -395,6 +397,7 @@ Resources:
         S3Key: !Ref RoomsArtifactKey
       Environment:
         Variables:
+          ENVIRONMENT: !Ref Environment
           LOG_LEVEL: !FindInMap [EnvironmentLogLevel, !Ref Environment, Level]
           TABLE_NAME:
             Fn::ImportValue: !Sub "${Environment}-chat-table-name"

@@ -152,6 +152,32 @@ describe('Failure Handling, SQS Retries, Exponential Backoff & DLQ Replay', () =
       expect(res.failedItems).toHaveLength(1);
     });
 
+    it('retries when client.send throws transiently and records failedItems on exhaustion', async () => {
+      const sendMock = vi
+        .fn()
+        .mockRejectedValueOnce(new Error('SQS Throttled'))
+        .mockResolvedValueOnce({ Successful: [{ Id: '0' }], Failed: [] });
+      setSqsClient({ send: sendMock } as unknown as SQSClient);
+
+      const okRes = await enqueueFanoutRetries([makeRetryPayload({ connectionId: 'conn-0' })]);
+      expect(sendMock).toHaveBeenCalledTimes(2);
+      expect(okRes).toEqual({ enqueued: 1, failed: 0, failedItems: [] });
+
+      const alwaysFailMock = vi.fn().mockRejectedValue(new Error('SQS Unavailable'));
+      setSqsClient({ send: alwaysFailMock } as unknown as SQSClient);
+
+      const failRes = await enqueueFanoutRetries(
+        [makeRetryPayload({ connectionId: 'conn-1' })],
+        process.env.FANOUT_RETRY_QUEUE_URL,
+        undefined,
+        1,
+      );
+      expect(alwaysFailMock).toHaveBeenCalledTimes(2);
+      expect(failRes.enqueued).toBe(0);
+      expect(failRes.failed).toBe(1);
+      expect(failRes.failedItems[0].connectionId).toBe('conn-1');
+    });
+
     it('chunks enqueueFanoutRetries into batches of 10', async () => {
       const sendMock = vi.fn().mockResolvedValue({ Successful: [{ Id: '0' }], Failed: [] });
       setSqsClient({ send: sendMock } as unknown as SQSClient);
@@ -343,7 +369,7 @@ describe('Failure Handling, SQS Retries, Exponential Backoff & DLQ Replay', () =
         mockCallback,
       )) as ExpectedResponse;
       expect(result.statusCode).toBe(200);
-      expect(sqsSendMock).toHaveBeenCalledTimes(1);
+      expect(sqsSendMock).toHaveBeenCalledTimes(3);
     });
 
     it('handles missing FANOUT_RETRY_QUEUE_URL without crashing sender ACK', async () => {

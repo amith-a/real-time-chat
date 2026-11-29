@@ -194,6 +194,7 @@ Resources:
         S3Key: !Ref AuthorizerArtifactKey
       Environment:
         Variables:
+          ENVIRONMENT: !Ref Environment
           LOG_LEVEL: !FindInMap [EnvironmentLogLevel, !Ref Environment, Level]
           USER_POOL_ID:
             Fn::ImportValue: !Sub "${Environment}-chat-user-pool-id"
@@ -304,6 +305,7 @@ Resources:
         S3Key: !Ref ConnectArtifactKey
       Environment:
         Variables:
+          ENVIRONMENT: !Ref Environment
           LOG_LEVEL: !FindInMap [EnvironmentLogLevel, !Ref Environment, Level]
           TABLE_NAME:
             Fn::ImportValue: !Sub "${Environment}-chat-table-name"
@@ -440,6 +442,7 @@ Resources:
         S3Key: !Ref DisconnectArtifactKey
       Environment:
         Variables:
+          ENVIRONMENT: !Ref Environment
           LOG_LEVEL: !FindInMap [EnvironmentLogLevel, !Ref Environment, Level]
           TABLE_NAME:
             Fn::ImportValue: !Sub "${Environment}-chat-table-name"
@@ -576,6 +579,7 @@ Resources:
         S3Key: !Ref DefaultArtifactKey
       Environment:
         Variables:
+          ENVIRONMENT: !Ref Environment
           LOG_LEVEL: !FindInMap [EnvironmentLogLevel, !Ref Environment, Level]
           TABLE_NAME:
             Fn::ImportValue: !Sub "${Environment}-chat-table-name"
@@ -728,6 +732,7 @@ Resources:
         S3Key: !Ref SendMessageArtifactKey
       Environment:
         Variables:
+          ENVIRONMENT: !Ref Environment
           LOG_LEVEL: !FindInMap [EnvironmentLogLevel, !Ref Environment, Level]
           TABLE_NAME:
             Fn::ImportValue: !Sub "${Environment}-chat-table-name"
@@ -853,6 +858,7 @@ Resources:
         S3Key: !Ref HeartbeatArtifactKey
       Environment:
         Variables:
+          ENVIRONMENT: !Ref Environment
           LOG_LEVEL: !FindInMap [EnvironmentLogLevel, !Ref Environment, Level]
           TABLE_NAME:
             Fn::ImportValue: !Sub "${Environment}-chat-table-name"
@@ -993,6 +999,7 @@ Resources:
         S3Key: !Ref TypingArtifactKey
       Environment:
         Variables:
+          ENVIRONMENT: !Ref Environment
           LOG_LEVEL: !FindInMap [EnvironmentLogLevel, !Ref Environment, Level]
           TABLE_NAME:
             Fn::ImportValue: !Sub "${Environment}-chat-table-name"
@@ -1115,6 +1122,7 @@ Resources:
         S3Key: !Ref ResumeArtifactKey
       Environment:
         Variables:
+          ENVIRONMENT: !Ref Environment
           LOG_LEVEL: !FindInMap [EnvironmentLogLevel, !Ref Environment, Level]
           TABLE_NAME:
             Fn::ImportValue: !Sub "${Environment}-chat-table-name"
@@ -1256,6 +1264,7 @@ Resources:
         S3Key: !Ref SweeperArtifactKey
       Environment:
         Variables:
+          ENVIRONMENT: !Ref Environment
           LOG_LEVEL: !FindInMap [EnvironmentLogLevel, !Ref Environment, Level]
           TABLE_NAME:
             Fn::ImportValue: !Sub "${Environment}-chat-table-name"
@@ -1425,6 +1434,7 @@ Resources:
         S3Key: !Ref FanoutRetryArtifactKey
       Environment:
         Variables:
+          ENVIRONMENT: !Ref Environment
           LOG_LEVEL: !FindInMap [EnvironmentLogLevel, !Ref Environment, Level]
           TABLE_NAME:
             Fn::ImportValue: !Sub "${Environment}-chat-table-name"
@@ -1560,6 +1570,7 @@ Resources:
         S3Key: !Ref FanoutReplayArtifactKey
       Environment:
         Variables:
+          ENVIRONMENT: !Ref Environment
           LOG_LEVEL: !FindInMap [EnvironmentLogLevel, !Ref Environment, Level]
           TABLE_NAME:
             Fn::ImportValue: !Sub "${Environment}-chat-table-name"
@@ -1624,3 +1635,7 @@ Outputs:
   DisconnectLogGroupName:
     Description: LogGroup name for Disconnect Lambda
     Value: !Ref DisconnectLogGroup
+
+  SendMessageLogGroupName:
+    Description: LogGroup name for SendMessage Lambda
+    Value: !Ref SendMessageLogGroup

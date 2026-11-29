@@ -50,6 +50,7 @@ export function createRequestLogger(
   event: APIGatewayProxyEventV2 | APIGatewayProxyWebsocketEventV2,
   context?: Context,
   defaultRouteKey?: string,
+  correlationIdOverride?: string,
 ): Logger {
   const awsRequestId = context?.awsRequestId;
 
@@ -62,9 +63,10 @@ export function createRequestLogger(
           authorizer?: { userId?: string; principalId?: string };
         }
       | undefined;
-    const userId = rc?.authorizer?.userId || rc?.authorizer?.principalId;
+    const rawUserId = rc?.authorizer?.userId || rc?.authorizer?.principalId;
+    const userId = typeof rawUserId === 'string' && rawUserId.trim() ? rawUserId.trim() : undefined;
     return logger.withContext({
-      correlationId: extractWebSocketCorrelationId(event),
+      correlationId: correlationIdOverride ?? extractWebSocketCorrelationId(event),
       ...(rc?.requestId && { requestId: rc.requestId }),
       ...(awsRequestId && { awsRequestId }),
       connectionId: rc?.connectionId,
@@ -77,10 +79,11 @@ export function createRequestLogger(
   const jwtClaims = (
     httpEvent.requestContext as { authorizer?: { jwt?: { claims?: { sub?: string } } } } | undefined
   )?.authorizer?.jwt?.claims;
-  const userId = typeof jwtClaims?.sub === 'string' ? jwtClaims.sub : undefined;
+  const userId =
+    typeof jwtClaims?.sub === 'string' && jwtClaims.sub.trim() ? jwtClaims.sub.trim() : undefined;
 
   return logger.withContext({
-    correlationId: extractHttpCorrelationId(httpEvent),
+    correlationId: correlationIdOverride ?? extractHttpCorrelationId(httpEvent),
     path: httpEvent.rawPath,
     method: httpEvent.requestContext?.http?.method,
     requestId: httpEvent.requestContext?.requestId,

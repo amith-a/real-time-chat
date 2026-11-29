@@ -15,13 +15,15 @@ const LOG_LEVEL_PRIORITY: Record<ConfiguredLogLevel, number> = {
 };
 
 function shouldLog(level: LogLevel): boolean {
-  const configured = (process.env.LOG_LEVEL ?? 'INFO').toUpperCase() as ConfiguredLogLevel;
-  const threshold = LOG_LEVEL_PRIORITY[configured] ?? LOG_LEVEL_PRIORITY.INFO;
+  const configured = (process.env.LOG_LEVEL ?? 'INFO').toUpperCase();
+  const threshold = Object.hasOwn(LOG_LEVEL_PRIORITY, configured)
+    ? LOG_LEVEL_PRIORITY[configured as ConfiguredLogLevel]
+    : LOG_LEVEL_PRIORITY.INFO;
   return LOG_LEVEL_PRIORITY[level] >= threshold;
 }
 
 const SENSITIVE_KEY_REGEX =
-  /token|secret|password|authorization|api[-_]?key|cookie|credential|email|content|body/i;
+  /(?:token|secret|password|authorization|api[-_]?key|cookie|credential|^(?:email|content|body)$)/i;
 
 const TOKEN_URL_REGEX =
   /([?&](?:id_?token|access_?token|refresh_?token|token|authorization)=)[^&\s"]+/gi;

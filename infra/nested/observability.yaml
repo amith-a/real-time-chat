@@ -42,6 +42,9 @@ Parameters:
   DisconnectLogGroupName:
     Type: String
 
+  SendMessageLogGroupName:
+    Type: String
+
 Resources:
   ObservabilityDashboard:
     Type: AWS::CloudWatch::Dashboard
@@ -165,6 +168,17 @@ Resources:
     Type: AWS::Logs::MetricFilter
     Properties:
       LogGroupName: !Ref DisconnectLogGroupName
+      FilterPattern: '{ $.context.event = "presence_invariant_violation" }'
+      MetricTransformations:
+        - MetricNamespace: !Sub "RealTimeChat/${Environment}"
+          MetricName: PresenceInvariantViolations
+          MetricValue: "1"
+          DefaultValue: 0
+
+  SendMessagePresenceInvariantMetricFilter:
+    Type: AWS::Logs::MetricFilter
+    Properties:
+      LogGroupName: !Ref SendMessageLogGroupName
       FilterPattern: '{ $.context.event = "presence_invariant_violation" }'
       MetricTransformations:
         - MetricNamespace: !Sub "RealTimeChat/${Environment}"

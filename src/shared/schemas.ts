@@ -8,8 +8,18 @@ export const sendMessageSchema = z
       .trim()
       .min(1, 'messageId is required')
       .max(64, 'messageId must not exceed 64 characters'),
-    recipientUserId: z.string().trim().min(1).optional(),
-    roomId: z.string().trim().min(1).optional(),
+    recipientUserId: z
+      .string()
+      .trim()
+      .min(1)
+      .refine((v) => !v.includes('#'), 'recipientUserId must not contain "#"')
+      .optional(),
+    roomId: z
+      .string()
+      .trim()
+      .min(1)
+      .refine((v) => !v.includes('#'), 'roomId must not contain "#"')
+      .optional(),
     body: z
       .string()
       .trim()
@@ -66,7 +76,11 @@ export interface HeartbeatAckPayload {
 
 export const typingSchema = z.object({
   action: z.literal('typing'),
-  roomId: z.string().trim().min(1, 'roomId is required'),
+  roomId: z
+    .string()
+    .trim()
+    .min(1, 'roomId is required')
+    .refine((v) => !v.includes('#'), 'roomId must not contain "#"'),
   isTyping: z.boolean().default(true),
 });
 
@@ -98,7 +112,11 @@ export const resumeSchema = z.object({
   rooms: z
     .array(
       z.object({
-        roomId: z.string().trim().min(1, 'roomId is required'),
+        roomId: z
+          .string()
+          .trim()
+          .min(1, 'roomId is required')
+          .refine((v) => !v.includes('#'), 'roomId must not contain "#"'),
         lastSequence: z.number().int().min(0, 'lastSequence must be >= 0'),
       }),
     )
