@@ -3,7 +3,8 @@
  */
 
 export const DEFAULT_DYNAMODB_CONCURRENCY = 10;
-export const DEFAULT_GATEWAY_CONCURRENCY = 25;
+// Conservative per-invocation limit; this does not enforce a global API Gateway rate.
+export const DEFAULT_GATEWAY_CONCURRENCY = 5;
 
 /**
  * Concurrently maps an array of items with a worker function,
