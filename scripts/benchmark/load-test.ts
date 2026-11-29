@@ -8,6 +8,7 @@ import { type AuthenticatedUser, BENCHMARK_ROOM_PREFIX, REGION, WS_URL } from '.
 import {
   cleanupBenchmarkRoom,
   cleanupBenchmarkUsersByRunId,
+  DisconnectVerificationError,
   verifyDisconnectCleanup,
 } from './dynamodb-cleanup';
 import { closeSocketsSafely, connectSocket } from './ws-client';
@@ -32,6 +33,8 @@ interface SocketEntry {
   ws: WebSocket;
   /** Counts frames received per room sequenceNumber to detect missing and duplicate deliveries. */
   receivedSeqCounts: Map<number, number>;
+  /** Highest sequenceNumber processed on this socket (used as per-connection resume cursor). */
+  lastProcessedSeq: number;
 }
 
 /** Computes the nearest-rank `p`-th percentile (e.g., p50, p95) rounded to milliseconds. */
@@ -78,12 +81,14 @@ async function main() {
   let roomCreated = false;
   let cleanupDone = false;
 
+  let socketsClosedForReport = false;
+
   const teardown = async () => {
     if (cleanupDone) return;
     cleanupDone = true;
     let teardownFailed = false;
 
-    if (sockets.length > 0) {
+    if (sockets.length > 0 && !socketsClosedForReport) {
       console.log(`\nClosing ${sockets.length} WebSocket connections...`);
       try {
         await closeSocketsSafely(sockets.map((s) => s.ws));
@@ -91,13 +96,16 @@ async function main() {
         teardownFailed = true;
         console.error('Error closing WebSocket connections:', err);
       }
+    }
 
-      try {
-        await verifyDisconnectCleanup(users.map((u) => u.userId));
-      } catch (err) {
-        teardownFailed = true;
-        console.error('Disconnect verification failed:', err);
-      }
+    const skipDestructiveCleanup =
+      process.env.LOAD_SKIP_DESTRUCTIVE_CLEANUP === 'true' || args.includes('--no-cleanup');
+
+    if (skipDestructiveCleanup) {
+      console.log(
+        `\nSkipping destructive DynamoDB/Cognito cleanup (--no-cleanup / LOAD_SKIP_DESTRUCTIVE_CLEANUP=true). Clean up later with:\n  npm run benchmark:load -- --cleanup-run ${runId}`,
+      );
+      return;
     }
 
     if (roomCreated) {
@@ -127,13 +135,9 @@ async function main() {
         `To clean up any remaining artifacts: npm run benchmark:load -- --cleanup-run ${runId}`,
       );
     }
-
-    if (teardownFailed) {
-      console.error(
-        `To clean up any remaining artifacts: npm run benchmark:load -- --cleanup-run ${runId}`,
-      );
-    }
   };
+
+  let phaseBFrozen = false;
 
   try {
     console.log('\n1. Resolving authenticated users (controlled by MEMBER_COUNT)...');
@@ -196,6 +200,7 @@ async function main() {
             connIndex,
             ws,
             receivedSeqCounts: new Map<number, number>(),
+            lastProcessedSeq: 0,
           };
           ws.addEventListener('message', (ev) => {
             try {
@@ -205,10 +210,15 @@ async function main() {
                 data.roomId === roomId &&
                 typeof data.sequenceNumber === 'number'
               ) {
-                entry.receivedSeqCounts.set(
-                  data.sequenceNumber,
-                  (entry.receivedSeqCounts.get(data.sequenceNumber) ?? 0) + 1,
-                );
+                if (data.sequenceNumber > entry.lastProcessedSeq) {
+                  entry.lastProcessedSeq = data.sequenceNumber;
+                }
+                if (!phaseBFrozen) {
+                  entry.receivedSeqCounts.set(
+                    data.sequenceNumber,
+                    (entry.receivedSeqCounts.get(data.sequenceNumber) ?? 0) + 1,
+                  );
+                }
               }
             } catch {
               // ignore non-JSON frames
@@ -283,10 +293,11 @@ async function main() {
         );
       });
 
-    // Track delivery latency for one observer socket
+    // Track delivery latency for one observer socket during Phase B only
     const observer = sockets[sockets.length - 1];
     const sendStartMap = new Map<string, number>();
-    observer.ws.addEventListener('message', (ev) => {
+    const onObserverMessage = (ev: MessageEvent) => {
+      if (phaseBFrozen) return;
       try {
         const frame = JSON.parse(String(ev.data));
         if (frame.action === 'message' && frame.messageId && sendStartMap.has(frame.messageId)) {
@@ -299,7 +310,8 @@ async function main() {
       } catch {
         // ignore
       }
-    });
+    };
+    observer.ws.addEventListener('message', onObserverMessage);
 
     const throughputStart = Date.now();
     await Promise.all(
@@ -344,6 +356,10 @@ async function main() {
       await new Promise((r) => setTimeout(r, 150));
     }
     const fanoutDurationMs = Date.now() - throughputStart;
+    // Freeze Phase B delivery metrics before Phase C so late frames never skew report vs console output
+    phaseBFrozen = true;
+    observer.ws.removeEventListener('message', onObserverMessage);
+
     const { actual: actualDeliveries, duplicates: duplicateDeliveries } = countActualDeliveries();
     const missingDeliveries = Math.max(0, expectedDeliveries - actualDeliveries);
     const deliverySuccessRatePct =
@@ -357,10 +373,14 @@ async function main() {
     const actualDeliveriesPerSec = Number(
       (actualDeliveries / (fanoutDurationMs / 1000)).toFixed(2),
     );
+    const ackP50Ms = percentile(ackLatencies, 50);
+    const ackP95Ms = percentile(ackLatencies, 95);
+    const deliveryP50Ms = percentile(deliveryLatencies, 50);
+    const deliveryP95Ms = percentile(deliveryLatencies, 95);
     const ddbQueriesPerMessage = 1 + 1 + users.length; // isMember + listRoomMembers + listUserConnections per member
 
     console.log(
-      `   Throughput: ${msgsPerSec} msg/s (${actualDeliveriesPerSec} actual deliveries/s), Deliveries: ${actualDeliveries}/${expectedDeliveries} (${deliverySuccessRatePct}%, missing=${missingDeliveries}, dup=${duplicateDeliveries}), ACK p50=${percentile(ackLatencies, 50)}ms p95=${percentile(ackLatencies, 95)}ms, Delivery p50=${percentile(deliveryLatencies, 50)}ms p95=${percentile(deliveryLatencies, 95)}ms, sendErrors=${sendErrors}`,
+      `   Throughput: ${msgsPerSec} msg/s (${actualDeliveriesPerSec} actual deliveries/s), Deliveries: ${actualDeliveries}/${expectedDeliveries} (${deliverySuccessRatePct}%, missing=${missingDeliveries}, dup=${duplicateDeliveries}), ACK p50=${ackP50Ms}ms p95=${ackP95Ms}ms, Delivery p50=${deliveryP50Ms}ms p95=${deliveryP95Ms}ms, sendErrors=${sendErrors}`,
     );
 
     // Phase C: Reconnect & Resume recovery test
@@ -368,17 +388,21 @@ async function main() {
     const reconnectLatencies: number[] = [];
     let resumeSuccessCount = 0;
     let resumeErrors = 0;
+    let resumeTestValid = true;
+    let probeErrors = 0;
+    let expectedMissedSeqs: number[] = [];
 
     if (reconnectTargetCount > 0) {
       console.log(`\n5. Testing reconnect + resume across ${reconnectTargetCount} connections...`);
-      const lastSeqBeforeDisconnect =
-        ackedMessages.length > 0 ? Math.max(...ackedMessages.map((m) => m.sequenceNumber)) : 0;
-      const toReconnect = sockets.slice(1, 1 + reconnectTargetCount);
-      await closeSocketsSafely(toReconnect.map((s) => s.ws));
+      const toReconnect = sockets.slice(1, 1 + reconnectTargetCount).map((entry) => ({
+        entry,
+        cursorBeforeDisconnect: entry.lastProcessedSeq,
+      }));
+      await closeSocketsSafely(toReconnect.map((item) => item.entry.ws));
 
-      // Send 3 missed messages while disconnected and record their exact sequence numbers
+      // Send 3 missed messages while disconnected; ALL 3 probes must ACK for the resume test to be valid
       const missedCount = 3;
-      const expectedMissedSeqs: number[] = [];
+      const missedSeqs: number[] = [];
       for (let i = 0; i < missedCount; i++) {
         try {
           const missedSeq = await sendWithAck(
@@ -387,82 +411,130 @@ async function main() {
             `missed-during-disconnect-${i}`,
           );
           if (missedSeq !== undefined) {
-            expectedMissedSeqs.push(missedSeq);
+            missedSeqs.push(missedSeq);
+          } else {
+            probeErrors++;
           }
         } catch (err) {
-          console.warn(
-            `   Warning: failed to send missed-message probe ${i}:`,
+          probeErrors++;
+          console.error(
+            `   Error: missed-message probe ${i} failed:`,
             err instanceof Error ? err.message : String(err),
           );
         }
       }
-      expectedMissedSeqs.sort((a, b) => a - b);
+      expectedMissedSeqs = missedSeqs.sort((a, b) => a - b);
 
-      const sep = wsUrl.includes('?') ? '&' : '?';
-      for (let i = 0; i < toReconnect.length; i += CONNECT_BATCH_SIZE) {
-        const batch = toReconnect.slice(i, i + CONNECT_BATCH_SIZE);
-        await Promise.all(
-          batch.map(async (entry) => {
-            const t0 = Date.now();
-            try {
-              const newWs = await connectSocket(
-                `${wsUrl}${sep}token=${encodeURIComponent(entry.user.idToken)}`,
-                `${entry.user.userId}#reconnect-${entry.connIndex}`,
-              );
-              entry.ws = newWs;
-              await new Promise<void>((resolve, reject) => {
-                const timer = setTimeout(() => {
-                  newWs.removeEventListener('message', onResume);
-                  reject(new Error('Resume timeout'));
-                }, ACK_TIMEOUT_MS);
+      if (probeErrors > 0 || expectedMissedSeqs.length !== missedCount) {
+        resumeTestValid = false;
+        resumeErrors = reconnectTargetCount;
+        console.error(
+          `   Resume test INVALID: ${expectedMissedSeqs.length}/${missedCount} missed-message probes ACKed (probeErrors=${probeErrors}).`,
+        );
+      } else {
+        const allKnownSeqs = Array.from(
+          new Set([...ackedMessages.map((m) => m.sequenceNumber), ...expectedMissedSeqs]),
+        ).sort((a, b) => a - b);
 
-                const onResume = (ev: MessageEvent) => {
-                  try {
-                    const frame = JSON.parse(String(ev.data));
-                    if (frame.action === 'resumeAck' && Array.isArray(frame.rooms)) {
-                      clearTimeout(timer);
-                      newWs.removeEventListener('message', onResume);
-                      const roomRes = frame.rooms.find(
-                        (r: { roomId: string }) => r.roomId === roomId,
-                      ) as
-                        | { roomId: string; messages: Array<{ sequenceNumber: number }> }
-                        | undefined;
-                      const returnedSeqs = (roomRes?.messages ?? [])
-                        .map((m) => m.sequenceNumber)
-                        .sort((a, b) => a - b);
-                      const exactMatch =
-                        returnedSeqs.length === expectedMissedSeqs.length &&
-                        returnedSeqs.every((s, idx) => s === expectedMissedSeqs[idx]);
-                      if (exactMatch) {
-                        resumeSuccessCount++;
-                      } else {
-                        resumeErrors++;
-                      }
-                      reconnectLatencies.push(Date.now() - t0);
-                      resolve();
-                    }
-                  } catch {
-                    // ignore
-                  }
-                };
-                newWs.addEventListener('message', onResume);
-                newWs.send(
-                  JSON.stringify({
-                    action: 'resume',
-                    rooms: [{ roomId, lastSequence: lastSeqBeforeDisconnect }],
-                    limitPerRoom: 50,
-                  }),
+        const sep = wsUrl.includes('?') ? '&' : '?';
+        for (let i = 0; i < toReconnect.length; i += CONNECT_BATCH_SIZE) {
+          const batch = toReconnect.slice(i, i + CONNECT_BATCH_SIZE);
+          await Promise.all(
+            batch.map(async ({ entry, cursorBeforeDisconnect }) => {
+              const expectedForSocket = allKnownSeqs.filter((s) => s > cursorBeforeDisconnect);
+              const t0 = Date.now();
+              try {
+                const newWs = await connectSocket(
+                  `${wsUrl}${sep}token=${encodeURIComponent(entry.user.idToken)}`,
+                  `${entry.user.userId}#reconnect-${entry.connIndex}`,
                 );
-              });
-            } catch {
-              resumeErrors++;
-            }
-          }),
+                entry.ws = newWs;
+                await new Promise<void>((resolve, reject) => {
+                  const timer = setTimeout(() => {
+                    newWs.removeEventListener('message', onResume);
+                    reject(new Error('Resume timeout'));
+                  }, ACK_TIMEOUT_MS);
+
+                  const onResume = (ev: MessageEvent) => {
+                    try {
+                      const frame = JSON.parse(String(ev.data));
+                      if (frame.action === 'resumeAck' && Array.isArray(frame.rooms)) {
+                        clearTimeout(timer);
+                        newWs.removeEventListener('message', onResume);
+                        const roomRes = frame.rooms.find(
+                          (r: { roomId: string }) => r.roomId === roomId,
+                        ) as
+                          | { roomId: string; messages: Array<{ sequenceNumber: number }> }
+                          | undefined;
+                        const returnedSeqs = (roomRes?.messages ?? [])
+                          .map((m) => m.sequenceNumber)
+                          .sort((a, b) => a - b);
+                        const exactMatch =
+                          returnedSeqs.length === expectedForSocket.length &&
+                          returnedSeqs.every((s, idx) => s === expectedForSocket[idx]);
+                        if (exactMatch) {
+                          resumeSuccessCount++;
+                        } else {
+                          resumeErrors++;
+                        }
+                        reconnectLatencies.push(Date.now() - t0);
+                        resolve();
+                      }
+                    } catch {
+                      // ignore
+                    }
+                  };
+                  newWs.addEventListener('message', onResume);
+                  newWs.send(
+                    JSON.stringify({
+                      action: 'resume',
+                      rooms: [{ roomId, lastSequence: cursorBeforeDisconnect }],
+                      limitPerRoom: 50,
+                    }),
+                  );
+                });
+              } catch {
+                resumeErrors++;
+              }
+            }),
+          );
+        }
+        console.log(
+          `   Reconnect + Resume: ${resumeSuccessCount}/${reconnectTargetCount} recovered exact per-socket sequences (missed=[${expectedMissedSeqs.join(', ')}], errors=${resumeErrors}, p50=${percentile(reconnectLatencies, 50)}ms, p95=${percentile(reconnectLatencies, 95)}ms)`,
         );
       }
+    }
+
+    // Close sockets and verify $disconnect cleanup BEFORE writing report and BEFORE destructive cleanup
+    const disconnectVerification: {
+      passed: boolean;
+      remainingUsersCount: number;
+      remainingConnectionsCount: number;
+      error?: string;
+    } = {
+      passed: true,
+      remainingUsersCount: 0,
+      remainingConnectionsCount: 0,
+    };
+
+    if (sockets.length > 0) {
       console.log(
-        `   Reconnect + Resume: ${resumeSuccessCount}/${reconnectTargetCount} recovered exact sequences [${expectedMissedSeqs.join(', ')}] (errors=${resumeErrors}, p50=${percentile(reconnectLatencies, 50)}ms, p95=${percentile(reconnectLatencies, 95)}ms)`,
+        `\n6. Closing ${sockets.length} WebSocket connections & verifying $disconnect...`,
       );
+      await closeSocketsSafely(sockets.map((s) => s.ws));
+      socketsClosedForReport = true;
+
+      try {
+        await verifyDisconnectCleanup(users.map((u) => u.userId));
+      } catch (err) {
+        disconnectVerification.passed = false;
+        disconnectVerification.error = err instanceof Error ? err.message : String(err);
+        if (err instanceof DisconnectVerificationError) {
+          disconnectVerification.remainingUsersCount = err.remainingUsersCount;
+          disconnectVerification.remainingConnectionsCount = err.remainingConnectionsCount;
+        }
+        console.error('Disconnect verification failed:', disconnectVerification.error);
+      }
     }
 
     const report = {
@@ -492,15 +564,19 @@ async function main() {
         duplicateDeliveries,
         deliverySuccessRatePct,
         actualDeliveriesPerSec,
-        ackP50Ms: percentile(ackLatencies, 50),
-        ackP95Ms: percentile(ackLatencies, 95),
-        deliveryP50Ms: percentile(deliveryLatencies, 50),
-        deliveryP95Ms: percentile(deliveryLatencies, 95),
+        ackP50Ms,
+        ackP95Ms,
+        deliveryP50Ms,
+        deliveryP95Ms,
         estimatedDynamoDbQueriesPerMessage: ddbQueriesPerMessage,
+        resumeTestValid,
+        probeErrors,
+        expectedMissedSeqs,
         resumeSuccessCount,
         resumeErrors,
         reconnectResumeP50Ms: percentile(reconnectLatencies, 50),
         reconnectResumeP95Ms: percentile(reconnectLatencies, 95),
+        disconnectVerification,
       },
     };
 

@@ -11,21 +11,51 @@ import {
 } from '../../src/repositories';
 import { BENCHMARK_ROOM_PREFIX } from './config';
 
+export class DisconnectVerificationError extends Error {
+  readonly remainingUsersCount: number;
+  readonly remainingConnectionsCount: number;
+
+  constructor(message: string, remainingUsersCount: number, remainingConnectionsCount: number) {
+    super(message);
+    this.name = 'DisconnectVerificationError';
+    this.remainingUsersCount = remainingUsersCount;
+    this.remainingConnectionsCount = remainingConnectionsCount;
+  }
+}
+
+export interface VerifyDisconnectCleanupOptions {
+  /** Total deadline in milliseconds before failing (default: DISCONNECT_VERIFY_TIMEOUT_MS or 20000ms). */
+  timeoutMs?: number;
+  /** Delay between strongly consistent poll attempts in milliseconds (default: 1000ms). */
+  pollDelayMs?: number;
+}
+
 /**
  * Strongly consistent base-table verification that $disconnect removed all
- * DynamoDB connection records for benchmark users. Throws if connections remain after 6 attempts.
+ * DynamoDB connection records for benchmark users before a configurable deadline.
  */
-export async function verifyDisconnectCleanup(userIds: string[]): Promise<void> {
+export async function verifyDisconnectCleanup(
+  userIds: string[],
+  options: VerifyDisconnectCleanupOptions = {},
+): Promise<void> {
   if (userIds.length === 0) return;
 
   const ddb = getDocClient();
   const tableName = getTableName();
-  const maxAttempts = 6;
-  const pollDelayMs = 500;
-  let remainingUsers = [...userIds];
+  const rawTimeout = Number(process.env.DISCONNECT_VERIFY_TIMEOUT_MS ?? 20_000);
+  const timeoutMs =
+    options.timeoutMs ?? (Number.isFinite(rawTimeout) && rawTimeout > 0 ? rawTimeout : 20_000);
+  const pollDelayMs = options.pollDelayMs ?? 1_000;
+  const deadline = Date.now() + timeoutMs;
 
-  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+  let remainingUsers = [...userIds];
+  let totalRemainingConnections = 0;
+  let attempt = 0;
+
+  while (true) {
+    attempt++;
     const stillConnected: string[] = [];
+    totalRemainingConnections = 0;
 
     for (let i = 0; i < remainingUsers.length; i += 10) {
       const chunk = remainingUsers.slice(i, i + 10);
@@ -49,6 +79,7 @@ export async function verifyDisconnectCleanup(userIds: string[]): Promise<void> 
       for (const c of counts) {
         if (c.count > 0) {
           stillConnected.push(c.uid);
+          totalRemainingConnections += c.count;
         }
       }
     }
@@ -56,18 +87,26 @@ export async function verifyDisconnectCleanup(userIds: string[]): Promise<void> 
     remainingUsers = stillConnected;
     if (remainingUsers.length === 0) {
       console.log(
-        `[Cleanup] Verified $disconnect removed connection records for all ${userIds.length} users (strongly consistent).`,
+        `[Cleanup] Verified $disconnect removed connection records for all ${userIds.length} users (strongly consistent, ${attempt} attempt(s)).`,
       );
       return;
     }
 
-    if (attempt < maxAttempts) {
-      await new Promise((r) => setTimeout(r, pollDelayMs));
+    const remainingMs = deadline - Date.now();
+    if (remainingMs <= 0) {
+      break;
     }
+
+    console.log(
+      `[Cleanup] Poll ${attempt}: ${remainingUsers.length}/${userIds.length} users still have ${totalRemainingConnections} active connection record(s); waiting...`,
+    );
+    await new Promise((r) => setTimeout(r, Math.min(pollDelayMs, remainingMs)));
   }
 
-  throw new Error(
-    `Disconnect verification failed: ${remainingUsers.length}/${userIds.length} benchmark users still have active connection records after ${maxAttempts} attempts.`,
+  throw new DisconnectVerificationError(
+    `Disconnect verification failed: ${remainingUsers.length}/${userIds.length} benchmark users (${totalRemainingConnections} connection records) still active after ${timeoutMs}ms.`,
+    remainingUsers.length,
+    totalRemainingConnections,
   );
 }
 
