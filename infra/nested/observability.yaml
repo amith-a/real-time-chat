@@ -117,13 +117,14 @@ Resources:
               "width": 12,
               "height": 6,
               "properties": {
-                "title": "SQS Retry & DLQ Depth",
+                "title": "SQS Retry & DLQ Depth / Age",
                 "region": "${AWS::Region}",
                 "stat": "Maximum",
                 "period": 60,
                 "metrics": [
                   [ "AWS/SQS", "ApproximateNumberOfMessagesVisible", "QueueName", "${FanoutRetryQueueName}" ],
-                  [ ".", ".", ".", "${FanoutRetryDLQName}" ]
+                  [ ".", ".", ".", "${FanoutRetryDLQName}" ],
+                  [ ".", "ApproximateAgeOfOldestMessage", ".", "${FanoutRetryQueueName}", { "yAxis": "right" } ]
                 ]
               }
             }
