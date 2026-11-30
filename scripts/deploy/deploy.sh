@@ -44,7 +44,13 @@ if [[ -z "$BUCKET" || "$BUCKET" == "None" ]]; then
   exit 1
 fi
 
-echo "Artifact bucket: $BUCKET"
+if [[ "${GITHUB_ACTIONS:-}" == "true" ]]; then
+  ACCOUNT_ID=$(aws sts get-caller-identity --query "Account" --output text 2>/dev/null || true)
+  [[ -n "$ACCOUNT_ID" ]] && echo "::add-mask::${ACCOUNT_ID}"
+  echo "::add-mask::${BUCKET}"
+fi
+
+echo "Artifact bucket resolved."
 
 # 3. Deploy the core stateful stack (Cognito & DynamoDB)
 echo "Deploying core stateful stack..."
@@ -141,7 +147,7 @@ ROOMS_ARTIFACT_KEY=$(package_and_upload rooms)
 
 # 7. Upload nested CloudFormation templates to S3
 echo "Uploading nested stack templates..."
-aws s3 sync "$NESTED_TEMPLATES_DIR" "s3://${BUCKET}/templates/" --region "$REGION" --sse AES256
+aws s3 sync "$NESTED_TEMPLATES_DIR" "s3://${BUCKET}/templates/" --region "$REGION" --sse AES256 >/dev/null
 
 # 8. Deploy the root application stack (which deploys nested WebSocket & HTTP stacks)
 echo "Deploying application stack..."
@@ -156,6 +162,10 @@ if [[ -z "$PERMISSIONS_BOUNDARY_ARN" ]]; then
   if [[ "$PERMISSIONS_BOUNDARY_ARN" == "None" ]]; then
     PERMISSIONS_BOUNDARY_ARN=""
   fi
+fi
+
+if [[ "${GITHUB_ACTIONS:-}" == "true" && -n "$PERMISSIONS_BOUNDARY_ARN" ]]; then
+  echo "::add-mask::${PERMISSIONS_BOUNDARY_ARN}"
 fi
 
 aws cloudformation deploy \
