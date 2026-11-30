@@ -2,7 +2,7 @@ import 'dotenv/config';
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
-import { createGroupRoom } from '../../src/repositories';
+import { createGroupRoom, listRoomMembers, listUserConnections } from '../../src/repositories';
 import { cleanupCognitoBenchUsers, resolveDistinctUsers } from './cognito-users';
 import { type AuthenticatedUser, BENCHMARK_ROOM_PREFIX, REGION, WS_URL } from './config';
 import {
@@ -253,6 +253,19 @@ async function main() {
     if (sockets.length === 0) {
       throw new Error('Zero WebSocket connections succeeded; aborting load test');
     }
+
+    const dbMembers = await listRoomMembers(roomId);
+    const dbConnCounts = await Promise.all(
+      users.map(async (u) => ({
+        userId: u.userId,
+        count: (await listUserConnections(u.userId)).length,
+      })),
+    );
+    const totalDbConnections = dbConnCounts.reduce((sum, c) => sum + c.count, 0);
+    const usersWithMissingConns = dbConnCounts.filter((c) => c.count < LOAD_CONNECTIONS_PER_USER);
+    console.log(
+      `   DynamoDB check before Phase B: roomMembers=${dbMembers.length}/${users.length}, dbConnections=${totalDbConnections}/${sockets.length}, usersBelowTarget=${usersWithMissingConns.length}`,
+    );
 
     // Phase B: Concurrent message throughput & room fan-out
     const senderSockets = sockets.slice(0, Math.min(LOAD_CONCURRENT_SENDERS, sockets.length));

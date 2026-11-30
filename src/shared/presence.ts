@@ -58,6 +58,8 @@ export interface BroadcastPresenceInput {
   endpoint?: string;
   excludeConnectionId?: string;
   maxRetries?: number;
+  /** Whether 410 GoneException should prune the target connection. Set false during $connect to avoid pruning peer connections still completing their $connect handshake. */
+  autoPrune?: boolean;
 }
 
 export interface BroadcastPresenceResult {
@@ -139,6 +141,7 @@ export async function broadcastPresenceChange(
       userId: dest.userId,
       payload,
       endpoint,
+      ...(input.autoPrune !== undefined && { autoPrune: input.autoPrune }),
       ...(input.maxRetries !== undefined && { maxRetries: input.maxRetries }),
     }),
   );

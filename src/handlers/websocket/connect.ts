@@ -43,6 +43,8 @@ export const handler: APIGatewayProxyWebsocketHandlerV2 = async (event, context)
           status: 'online',
           lastSeenAt: now ?? new Date().toISOString(),
           excludeConnectionId: connectionId,
+          autoPrune: false,
+          maxRetries: 1,
         });
       } catch (presenceError) {
         log.warn('Failed to broadcast online presence on $connect', {
