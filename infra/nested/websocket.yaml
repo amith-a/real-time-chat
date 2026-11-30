@@ -1136,6 +1136,7 @@ Resources:
     Properties:
       FunctionName: !Sub "${ParentStackName}-resume"
       Runtime: nodejs22.x
+      MemorySize: 512
       TracingConfig:
         Mode: !FindInMap [EnvironmentTracingMode, !Ref Environment, Mode]
       Handler: resume.handler

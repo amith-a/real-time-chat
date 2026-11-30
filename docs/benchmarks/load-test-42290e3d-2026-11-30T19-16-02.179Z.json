@@ -1,0 +1,52 @@
+{
+  "timestamp": "2026-11-30T19:16:02.178Z",
+  "wsUrl": "wss://inwd6hhp67.execute-api.ap-south-1.amazonaws.com/dev",
+  "region": "ap-south-1",
+  "config": {
+    "userCount": 50,
+    "connectionsPerUser": 4,
+    "targetConnections": 200,
+    "concurrentSenders": 2,
+    "messagesPerSender": 10,
+    "reconnectSample": 20
+  },
+  "results": {
+    "connectionsOpened": 200,
+    "openSocketsBeforePhaseB": 200,
+    "unexpectedClosesDuringConnectAndFanout": 0,
+    "connectErrors": 0,
+    "connectDurationMs": 99512,
+    "connectP50Ms": 821,
+    "connectP95Ms": 7029,
+    "messagesAttempted": 20,
+    "sendErrors": 0,
+    "throughputMsgsPerSec": 0.28,
+    "expectedDeliveries": 3980,
+    "actualDeliveries": 3783,
+    "missingDeliveries": 197,
+    "duplicateDeliveries": 0,
+    "deliverySuccessRatePct": 95.05,
+    "actualDeliveriesPerSec": 43.13,
+    "ackP50Ms": 7438,
+    "ackP95Ms": 8325,
+    "deliveryP50Ms": 1863,
+    "deliveryP95Ms": 19852,
+    "estimatedDynamoDbQueriesPerMessage": 52,
+    "resumeTestValid": true,
+    "probeErrors": 0,
+    "expectedMissedSeqs": [
+      21,
+      22,
+      23
+    ],
+    "resumeSuccessCount": 20,
+    "resumeErrors": 0,
+    "reconnectResumeP50Ms": 3053,
+    "reconnectResumeP95Ms": 7495,
+    "disconnectVerification": {
+      "passed": true,
+      "remainingUsersCount": 0,
+      "remainingConnectionsCount": 0
+    }
+  }
+}

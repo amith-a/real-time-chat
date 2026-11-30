@@ -205,7 +205,19 @@ wscat -c "$WS_ENDPOINT" -H "Authorization: Bearer <COGNITO_ID_TOKEN>"
 
 ## 7. Teardown & Resource Cleanup
 
-To delete the deployed stacks and clean up AWS resources (reverse dependency order):
+### Automated Teardown (`scripts/deploy/delete.sh`)
+
+```bash
+# Delete application + core stacks for 'dev' (keeps shared artifacts bucket & OIDC stack)
+bash scripts/deploy/delete.sh dev
+
+# Full teardown: also empties versioned artifacts bucket and deletes artifacts + OIDC stacks
+bash scripts/deploy/delete.sh dev --all
+```
+
+### Manual Teardown (Reverse Dependency Order)
+
+To delete the deployed stacks manually:
 
 ```bash
 # 1. Delete Application Stack first (must finish before core, because it imports core outputs)
