@@ -243,7 +243,9 @@ async function main() {
       }
     }
     const connectTotalMs = Date.now() - connectStart;
-    const openSocketsBeforePhaseB = sockets.filter((s) => s.ws.readyState === WebSocket.OPEN).length;
+    const openSocketsBeforePhaseB = sockets.filter(
+      (s) => s.ws.readyState === WebSocket.OPEN,
+    ).length;
     console.log(
       `   Connected ${sockets.length}/${totalTargetConnections} sockets in ${connectTotalMs}ms (openBeforePhaseB=${openSocketsBeforePhaseB}, unexpectedCloses=${unexpectedClosesDuringConnectAndFanout}, errors=${connectErrors}, p50=${percentile(connectLatencies, 50)}ms, p95=${percentile(connectLatencies, 95)}ms)`,
     );
