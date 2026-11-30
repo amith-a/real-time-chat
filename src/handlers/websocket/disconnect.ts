@@ -56,6 +56,7 @@ export const handler: APIGatewayProxyWebsocketHandlerV2 = async (event, context)
                   userId: resolvedUserId,
                   status: 'offline',
                   lastSeenAt: presence.lastSeenAt ?? new Date().toISOString(),
+                  maxRetries: 1,
                 });
               }
             } catch (presenceError) {

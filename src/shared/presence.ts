@@ -57,6 +57,7 @@ export interface BroadcastPresenceInput {
   lastSeenAt: string;
   endpoint?: string;
   excludeConnectionId?: string;
+  maxRetries?: number;
 }
 
 export interface BroadcastPresenceResult {
@@ -138,6 +139,7 @@ export async function broadcastPresenceChange(
       userId: dest.userId,
       payload,
       endpoint,
+      ...(input.maxRetries !== undefined && { maxRetries: input.maxRetries }),
     }),
   );
 

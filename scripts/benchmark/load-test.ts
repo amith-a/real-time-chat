@@ -175,6 +175,7 @@ async function main() {
     );
     const connectLatencies: number[] = [];
     let connectErrors = 0;
+    let unexpectedClosesDuringConnectAndFanout = 0;
 
     const tasks: Array<{ user: AuthenticatedUser; connIndex: number }> = [];
     for (const user of users) {
@@ -202,6 +203,11 @@ async function main() {
             receivedSeqCounts: new Map<number, number>(),
             lastProcessedSeq: 0,
           };
+          ws.addEventListener('close', () => {
+            if (!phaseBFrozen) {
+              unexpectedClosesDuringConnectAndFanout++;
+            }
+          });
           ws.addEventListener('message', (ev) => {
             try {
               const data = JSON.parse(String(ev.data));
@@ -237,8 +243,9 @@ async function main() {
       }
     }
     const connectTotalMs = Date.now() - connectStart;
+    const openSocketsBeforePhaseB = sockets.filter((s) => s.ws.readyState === WebSocket.OPEN).length;
     console.log(
-      `   Connected ${sockets.length}/${totalTargetConnections} sockets in ${connectTotalMs}ms (errors=${connectErrors}, p50=${percentile(connectLatencies, 50)}ms, p95=${percentile(connectLatencies, 95)}ms)`,
+      `   Connected ${sockets.length}/${totalTargetConnections} sockets in ${connectTotalMs}ms (openBeforePhaseB=${openSocketsBeforePhaseB}, unexpectedCloses=${unexpectedClosesDuringConnectAndFanout}, errors=${connectErrors}, p50=${percentile(connectLatencies, 50)}ms, p95=${percentile(connectLatencies, 95)}ms)`,
     );
 
     if (sockets.length === 0) {
@@ -551,6 +558,8 @@ async function main() {
       },
       results: {
         connectionsOpened: sockets.length,
+        openSocketsBeforePhaseB,
+        unexpectedClosesDuringConnectAndFanout,
         connectErrors,
         connectDurationMs: connectTotalMs,
         connectP50Ms: percentile(connectLatencies, 50),

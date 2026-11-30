@@ -448,10 +448,11 @@ Resources:
     Properties:
       FunctionName: !Sub "${ParentStackName}-disconnect"
       Runtime: nodejs22.x
+      MemorySize: 512
       TracingConfig:
         Mode: !FindInMap [EnvironmentTracingMode, !Ref Environment, Mode]
       Handler: disconnect.handler
-      Timeout: 10
+      Timeout: 20
       Role: !GetAtt DisconnectExecutionRole.Arn
       Code:
         S3Bucket: !Ref ArtifactBucketName
@@ -757,6 +758,7 @@ Resources:
             Fn::ImportValue: !Sub "${Environment}-chat-table-name"
           API_GATEWAY_MANAGEMENT_ENDPOINT: !Sub "https://${WebSocketApi}.execute-api.${AWS::Region}.${AWS::URLSuffix}/${Environment}"
           FANOUT_RETRY_QUEUE_URL: !Ref FanoutRetryQueue
+          GATEWAY_CONCURRENCY: "15"
     DeletionPolicy: Delete
     UpdateReplacePolicy: Delete
 
@@ -1465,6 +1467,7 @@ Resources:
             Fn::ImportValue: !Sub "${Environment}-chat-table-name"
           API_GATEWAY_MANAGEMENT_ENDPOINT: !Sub "https://${WebSocketApi}.execute-api.${AWS::Region}.${AWS::URLSuffix}/${Environment}"
           FANOUT_RETRY_QUEUE_URL: !Ref FanoutRetryQueue
+          GATEWAY_CONCURRENCY: "15"
     DeletionPolicy: Delete
     UpdateReplacePolicy: Delete
 
@@ -1474,7 +1477,7 @@ Resources:
       Enabled: true
       EventSourceArn: !GetAtt FanoutRetryQueue.Arn
       FunctionName: !GetAtt FanoutRetryFunction.Arn
-      BatchSize: 1
+      BatchSize: 5
       ScalingConfig:
         MaximumConcurrency: 2
       FunctionResponseTypes:
