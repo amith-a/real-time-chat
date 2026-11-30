@@ -7,11 +7,7 @@ import {
 } from '@aws-sdk/client-sqs';
 import { z } from 'zod';
 import { listRoomMembers, listUserConnections } from '../repositories';
-import {
-  DEFAULT_DYNAMODB_CONCURRENCY,
-  DEFAULT_GATEWAY_CONCURRENCY,
-  pMapSettled,
-} from './concurrency';
+import { DEFAULT_DYNAMODB_CONCURRENCY, pMapSettled } from './concurrency';
 import { logger } from './logger';
 import { postToConnection } from './management-api';
 import type { MessageDeliveryPayload } from './schemas';
@@ -20,6 +16,7 @@ export const SQS_MAX_BATCH_SIZE = 10;
 export const DEFAULT_RETRY_BASE_DELAY_SECONDS = 10;
 export const DEFAULT_RETRY_MAX_DELAY_SECONDS = 300;
 export const DEFAULT_SQS_ENQUEUE_MAX_RETRIES = 2;
+export const DEFAULT_SQS_ENQUEUE_BASE_DELAY_MS = 25;
 
 const messageDeliveryPayloadSchema = z.object({
   action: z.literal('message'),
@@ -178,7 +175,7 @@ export async function enqueueFanoutRetries(
 
     for (let attempt = 0; attempt <= maxBatchRetries && pending.length > 0; attempt++) {
       if (attempt > 0) {
-        const delayMs = 25 * 2 ** (attempt - 1);
+        const delayMs = DEFAULT_SQS_ENQUEUE_BASE_DELAY_MS * 2 ** (attempt - 1);
         await sleep(delayMs);
       }
 
@@ -353,15 +350,26 @@ export async function resolveFanoutDestinations(
 export interface ProcessFanoutRetryResult {
   deliveredCount: number;
   prunedCount: number;
+  requeuedCount: number;
 }
 
 /**
  * Executes either a single-connection delivery retry or a lookup-and-fanout retry.
- * Throws if any lookup or delivery fails so SQS backoff/DLQ handling can retry it.
+ *
+ * For connection retries: attempts delivery to the one connection; throws on error so SQS retries.
+ *
+ * For lookup retries: resolves destinations, delivers to all, then surgically re-queues only the
+ * connections or users that failed — rather than throwing and causing SQS to re-deliver to the
+ * entire recipient list (including connections that already received the message successfully).
+ *
+ * Throws only when:
+ * - recipient lookup itself fails and no partial delivery could be re-queued, or
+ * - the SQS enqueue of partial failures itself fails.
  */
 export async function processFanoutRetryItem(
   item: FanoutRetryMessage,
   postFn: typeof postToConnection = postToConnection,
+  enqueueFn: typeof enqueueFanoutRetries = enqueueFanoutRetries,
 ): Promise<ProcessFanoutRetryResult> {
   if (item.type !== 'lookup') {
     const sent = await postFn({
@@ -373,6 +381,7 @@ export async function processFanoutRetryItem(
     return {
       deliveredCount: sent ? 1 : 0,
       prunedCount: sent ? 0 : 1,
+      requeuedCount: 0,
     };
   }
 
@@ -384,22 +393,21 @@ export async function processFanoutRetryItem(
 
   let deliveredCount = 0;
   let prunedCount = 0;
-  let deliveryErrorCount = 0;
+  const failedDeliveries: ConnectionFanoutRetryMessage[] = [];
 
   if (destinations.length > 0) {
-    const results = await pMapSettled(
-      destinations,
-      (dest) =>
-        postFn({
-          connectionId: dest.connectionId,
-          userId: dest.userId,
-          payload: item.payload,
-          endpoint: item.endpoint,
-        }),
-      DEFAULT_GATEWAY_CONCURRENCY,
+    const results = await pMapSettled(destinations, (dest) =>
+      postFn({
+        connectionId: dest.connectionId,
+        userId: dest.userId,
+        payload: item.payload,
+        endpoint: item.endpoint,
+      }),
     );
 
-    for (const res of results) {
+    for (let i = 0; i < results.length; i++) {
+      const res = results[i];
+      const dest = destinations[i];
       if (res.status === 'fulfilled') {
         if (res.value) {
           deliveredCount++;
@@ -407,16 +415,61 @@ export async function processFanoutRetryItem(
           prunedCount++;
         }
       } else {
-        deliveryErrorCount++;
+        const reason = res.reason instanceof Error ? res.reason.message : String(res.reason);
+        failedDeliveries.push({
+          connectionId: dest.connectionId,
+          userId: dest.userId,
+          endpoint: item.endpoint,
+          payload: item.payload,
+          roomId: item.roomId,
+          messageId: item.messageId,
+          sequenceNumber: item.sequenceNumber,
+          failedAt: new Date().toISOString(),
+          reason,
+          correlationId: item.correlationId,
+        });
       }
     }
   }
 
-  if (failedUserIds.length > 0 || deliveryErrorCount > 0) {
-    throw new Error(
-      `Lookup fan-out retry incomplete for room ${item.roomId}: ${failedUserIds.length} user lookup(s) failed, ${deliveryErrorCount} delivery error(s)`,
-    );
+  // Build per-connection and narrowed lookup retry items for all failures
+  const retryItems: FanoutRetryMessage[] = [...failedDeliveries];
+
+  // Re-queue failed user lookups as a narrowed lookup retry (we still don't know their connections)
+  if (failedUserIds.length > 0) {
+    retryItems.push({
+      type: 'lookup',
+      endpoint: item.endpoint,
+      payload: item.payload,
+      roomId: item.roomId,
+      messageId: item.messageId,
+      sequenceNumber: item.sequenceNumber,
+      targetUserIds: failedUserIds,
+      excludeConnectionId: item.excludeConnectionId,
+      failedAt: new Date().toISOString(),
+      reason: `User lookup failed for ${failedUserIds.length} member(s)`,
+      correlationId: item.correlationId,
+    });
   }
 
-  return { deliveredCount, prunedCount };
+  let requeuedCount = 0;
+  if (retryItems.length > 0) {
+    const enqueueResult = await enqueueFn(retryItems);
+    requeuedCount = enqueueResult.enqueued;
+    if (enqueueResult.failed > 0) {
+      throw new Error(
+        `Lookup fan-out retry: failed to re-queue ${enqueueResult.failed} item(s) for room ${item.roomId}`,
+      );
+    }
+    logger.warn('Lookup fan-out retry: re-queued failed destinations instead of full retry', {
+      roomId: item.roomId,
+      messageId: item.messageId,
+      deliveredCount,
+      prunedCount,
+      requeuedConnectionCount: failedDeliveries.length,
+      requeuedLookupCount: failedUserIds.length,
+    });
+  }
+
+  return { deliveredCount, prunedCount, requeuedCount };
 }

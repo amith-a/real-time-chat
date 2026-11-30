@@ -10,9 +10,9 @@ import {
   checkConnectionRateLimit,
   createRequestLogger,
   DEFAULT_DYNAMODB_CONCURRENCY,
-  DEFAULT_GATEWAY_CONCURRENCY,
   ForbiddenError,
   formatResponse,
+  getPositiveIntEnv,
   getWebSocketContext,
   handleError,
   parseJsonBody,
@@ -25,6 +25,9 @@ import {
   UnauthorizedError,
 } from '../../shared';
 
+const DEFAULT_TYPING_RATE_LIMIT_MAX = 20;
+const DEFAULT_RATE_LIMIT_WINDOW_MS = 10_000;
+
 /**
  * Ephemeral typing indicator handler.
  * Never persists typing state to DynamoDB; fans out directly to active room members.
@@ -35,13 +38,11 @@ export const handler: APIGatewayProxyWebsocketHandlerV2 = async (event, context)
   try {
     const { connectionId, domainName, stage } = getWebSocketContext(event);
 
-    const maxTypingPerWindow = Number(process.env.TYPING_RATE_LIMIT_MAX ?? 20);
-    const rateWindowMs = Number(process.env.RATE_LIMIT_WINDOW_MS ?? 10_000);
     checkConnectionRateLimit({
       connectionId,
       routeKey: 'typing',
-      maxRequests: Number.isFinite(maxTypingPerWindow) ? maxTypingPerWindow : 20,
-      windowMs: Number.isFinite(rateWindowMs) ? rateWindowMs : 10_000,
+      maxRequests: getPositiveIntEnv('TYPING_RATE_LIMIT_MAX', DEFAULT_TYPING_RATE_LIMIT_MAX),
+      windowMs: getPositiveIntEnv('RATE_LIMIT_WINDOW_MS', DEFAULT_RATE_LIMIT_WINDOW_MS),
     });
 
     const rawBody = parseJsonBody<unknown>(event);
@@ -95,16 +96,13 @@ export const handler: APIGatewayProxyWebsocketHandlerV2 = async (event, context)
         timestamp: new Date().toISOString(),
       };
 
-      const deliveryResults = await pMapSettled(
-        destinations,
-        (dest) =>
-          postToConnection({
-            connectionId: dest.connectionId,
-            userId: dest.userId,
-            payload,
-            endpoint,
-          }),
-        DEFAULT_GATEWAY_CONCURRENCY,
+      const deliveryResults = await pMapSettled(destinations, (dest) =>
+        postToConnection({
+          connectionId: dest.connectionId,
+          userId: dest.userId,
+          payload,
+          endpoint,
+        }),
       );
 
       let deliveredCount = 0;

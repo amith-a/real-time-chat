@@ -113,8 +113,10 @@ All entities share one table (`PK`, `SK`) plus one global secondary index (`GSI1
    - Duplicate `clientMessageId` retries return the existing `sequenceNumber` (`isDuplicate: true`) without re-fanning out.
 3. **Bounded Fan-Out (`src/shared/sqs-fanout.ts`, `src/shared/concurrency.ts`):**
    - `resolveFanoutDestinations()` queries room members and resolves each member's active connections via `pMapSettled(..., DEFAULT_DYNAMODB_CONCURRENCY = 10)`.
-   - `postToConnection()` pushes frames via API Gateway Management API using `pMapSettled(..., DEFAULT_GATEWAY_CONCURRENCY = 25)`, excluding the sender's originating connection.
+   - `postToConnection()` pushes frames via API Gateway Management API using `pMapSettled(..., DEFAULT_GATEWAY_CONCURRENCY = 5)` (overridable via `GATEWAY_CONCURRENCY`), excluding the sender's originating connection.
    - `429 TooManyRequestsException` retries with jittered exponential backoff; `410 GoneException` prunes the stale connection atomically.
+4. **Rate Limiting (`src/shared/rate-limit.ts`):**
+   - Per-connection rate limiting (`sendMessage`, `typing`) uses an in-memory sliding/fixed-window map inside each Lambda execution environment. This protects against single-connection floods on a warm instance, but is **per-Lambda-instance** rather than globally enforced across concurrent Lambda containers.
 
 ---
 

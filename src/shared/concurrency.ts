@@ -2,8 +2,22 @@
  * Utilities for bounded concurrency and retry mechanisms.
  */
 
+import { getPositiveIntEnv } from './env';
+
 export const DEFAULT_DYNAMODB_CONCURRENCY = 10;
-export const DEFAULT_GATEWAY_CONCURRENCY = 25;
+
+/**
+ * Default per-Lambda-invocation concurrency limit for outbound API Gateway Management API calls.
+ * This is NOT a global rate limit — multiple Lambda invocations can each make this many concurrent
+ * requests, so the effective global rate can be `DEFAULT_GATEWAY_CONCURRENCY × concurrentInvocations`.
+ * Override at runtime with the GATEWAY_CONCURRENCY environment variable.
+ */
+export const DEFAULT_GATEWAY_CONCURRENCY = 5;
+
+export const DEFAULT_RETRY_MAX_RETRIES = 3;
+export const DEFAULT_RETRY_INITIAL_DELAY_MS = 50;
+export const DEFAULT_RETRY_MAX_DELAY_MS = 500;
+export const DEFAULT_RETRY_BACKOFF_FACTOR = 2;
 
 /**
  * Concurrently maps an array of items with a worker function,
@@ -61,7 +75,7 @@ export async function pMap<T, R>(
 export async function pMapSettled<T, R>(
   items: readonly T[],
   mapper: (item: T, index: number) => Promise<R>,
-  concurrency = DEFAULT_GATEWAY_CONCURRENCY,
+  concurrency = getPositiveIntEnv('GATEWAY_CONCURRENCY', DEFAULT_GATEWAY_CONCURRENCY),
 ): Promise<PromiseSettledResult<R>[]> {
   if (items.length === 0) {
     return [];
@@ -124,10 +138,10 @@ export function isThrottledError(error: unknown): boolean {
  */
 export async function withRetry<T>(fn: () => Promise<T>, options: RetryOptions = {}): Promise<T> {
   const {
-    maxRetries = 3,
-    initialDelayMs = 50,
-    maxDelayMs = 500,
-    backoffFactor = 2,
+    maxRetries = DEFAULT_RETRY_MAX_RETRIES,
+    initialDelayMs = DEFAULT_RETRY_INITIAL_DELAY_MS,
+    maxDelayMs = DEFAULT_RETRY_MAX_DELAY_MS,
+    backoffFactor = DEFAULT_RETRY_BACKOFF_FACTOR,
     isRetryable = () => true,
   } = options;
 

@@ -6,6 +6,10 @@ import { getConnectionOwner, removeConnection } from '../repositories';
 import { isThrottledError, withRetry } from './concurrency';
 import { logger } from './logger';
 
+export const DEFAULT_MANAGEMENT_API_MAX_RETRIES = 5;
+export const DEFAULT_MANAGEMENT_API_INITIAL_DELAY_MS = 100;
+export const DEFAULT_MANAGEMENT_API_MAX_DELAY_MS = 2_000;
+
 let injectedClient: ApiGatewayManagementApiClient | undefined;
 const clientCache = new Map<string, ApiGatewayManagementApiClient>();
 
@@ -78,7 +82,7 @@ export async function postToConnection(input: PostToConnectionInput): Promise<bo
     userId,
     autoPrune = true,
     client: customClient,
-    maxRetries = 3,
+    maxRetries = DEFAULT_MANAGEMENT_API_MAX_RETRIES,
   } = input;
   const client = customClient || getManagementApiClient(endpoint);
   const data = typeof payload === 'string' ? payload : JSON.stringify(payload);
@@ -95,8 +99,8 @@ export async function postToConnection(input: PostToConnectionInput): Promise<bo
         ),
       {
         maxRetries,
-        initialDelayMs: 25,
-        maxDelayMs: 300,
+        initialDelayMs: DEFAULT_MANAGEMENT_API_INITIAL_DELAY_MS,
+        maxDelayMs: DEFAULT_MANAGEMENT_API_MAX_DELAY_MS,
         isRetryable: isThrottledError,
       },
     );

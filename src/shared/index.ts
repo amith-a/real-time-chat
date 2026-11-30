@@ -1,6 +1,7 @@
 export * from './auth';
 export * from './concurrency';
 export * from './correlation';
+export * from './env';
 export * from './error-handler';
 export * from './errors';
 export * from './logger';

@@ -1,10 +1,5 @@
 import { listRoomMembers, listRoomsForUser, listUserConnections } from '../repositories';
-import {
-  DEFAULT_DYNAMODB_CONCURRENCY,
-  DEFAULT_GATEWAY_CONCURRENCY,
-  pMap,
-  pMapSettled,
-} from './concurrency';
+import { DEFAULT_DYNAMODB_CONCURRENCY, pMap, pMapSettled } from './concurrency';
 import { logger } from './logger';
 import { postToConnection } from './management-api';
 import type { PresenceBroadcastPayload } from './schemas';
@@ -137,16 +132,13 @@ export async function broadcastPresenceChange(
     lastSeenAt: input.lastSeenAt,
   };
 
-  const results = await pMapSettled(
-    destinations,
-    (dest) =>
-      postToConnection({
-        connectionId: dest.connectionId,
-        userId: dest.userId,
-        payload,
-        endpoint,
-      }),
-    DEFAULT_GATEWAY_CONCURRENCY,
+  const results = await pMapSettled(destinations, (dest) =>
+    postToConnection({
+      connectionId: dest.connectionId,
+      userId: dest.userId,
+      payload,
+      endpoint,
+    }),
   );
 
   let deliveredCount = 0;

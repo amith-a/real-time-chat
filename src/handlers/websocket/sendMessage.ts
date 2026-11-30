@@ -15,7 +15,6 @@ import {
   BadRequestError,
   checkConnectionRateLimit,
   createRequestLogger,
-  DEFAULT_GATEWAY_CONCURRENCY,
   describeRetryTarget,
   emitEmfMetrics,
   enqueueFanoutRetries,
@@ -24,6 +23,7 @@ import {
   ForbiddenError,
   formatResponse,
   getAuthenticatedUser,
+  getPositiveIntEnv,
   getWebSocketContext,
   handleError,
   InternalServerError,
@@ -38,7 +38,9 @@ import {
   sendMessageSchema,
 } from '../../shared';
 
-const DEFAULT_TIMEOUT_BUFFER_MS = 2000;
+const DEFAULT_TIMEOUT_BUFFER_MS = 2_000;
+const DEFAULT_SEND_MESSAGE_RATE_LIMIT_MAX = 30;
+const DEFAULT_RATE_LIMIT_WINDOW_MS = 10_000;
 
 export const handler: APIGatewayProxyWebsocketHandlerV2 = async (
   event: APIGatewayProxyWebsocketEventV2,
@@ -51,13 +53,14 @@ export const handler: APIGatewayProxyWebsocketHandlerV2 = async (
     const { connectionId, domainName, stage } = getWebSocketContext(event);
     const { userId: senderId } = getAuthenticatedUser(event);
 
-    const maxSendPerWindow = Number(process.env.SEND_MESSAGE_RATE_LIMIT_MAX ?? 30);
-    const rateWindowMs = Number(process.env.RATE_LIMIT_WINDOW_MS ?? 10_000);
     checkConnectionRateLimit({
       connectionId,
       routeKey: 'sendMessage',
-      maxRequests: Number.isFinite(maxSendPerWindow) ? maxSendPerWindow : 30,
-      windowMs: Number.isFinite(rateWindowMs) ? rateWindowMs : 10_000,
+      maxRequests: getPositiveIntEnv(
+        'SEND_MESSAGE_RATE_LIMIT_MAX',
+        DEFAULT_SEND_MESSAGE_RATE_LIMIT_MAX,
+      ),
+      windowMs: getPositiveIntEnv('RATE_LIMIT_WINDOW_MS', DEFAULT_RATE_LIMIT_WINDOW_MS),
     });
 
     const rawBody = parseJsonBody<unknown>(event);
@@ -213,12 +216,10 @@ export const handler: APIGatewayProxyWebsocketHandlerV2 = async (
         if (destinations.length > 0) {
           const deliveryStart = Date.now();
 
-          const rawTimeoutBuffer = Number(
-            process.env.FANOUT_TIMEOUT_BUFFER_MS ?? DEFAULT_TIMEOUT_BUFFER_MS,
+          const timeoutBufferMs = getPositiveIntEnv(
+            'FANOUT_TIMEOUT_BUFFER_MS',
+            DEFAULT_TIMEOUT_BUFFER_MS,
           );
-          const timeoutBufferMs = Number.isFinite(rawTimeoutBuffer)
-            ? rawTimeoutBuffer
-            : DEFAULT_TIMEOUT_BUFFER_MS;
           const isNearTimeout =
             typeof context?.getRemainingTimeInMillis === 'function' &&
             context.getRemainingTimeInMillis() <= timeoutBufferMs;
@@ -252,16 +253,13 @@ export const handler: APIGatewayProxyWebsocketHandlerV2 = async (
               destinationCount: destinations.length,
             });
           } else {
-            const deliveryResults = await pMapSettled(
-              destinations,
-              (dest) =>
-                postToConnection({
-                  connectionId: dest.connectionId,
-                  userId: dest.userId,
-                  payload: deliveryPayload,
-                  endpoint,
-                }),
-              DEFAULT_GATEWAY_CONCURRENCY,
+            const deliveryResults = await pMapSettled(destinations, (dest) =>
+              postToConnection({
+                connectionId: dest.connectionId,
+                userId: dest.userId,
+                payload: deliveryPayload,
+                endpoint,
+              }),
             );
             deliveryDurationMs = Date.now() - deliveryStart;
 
