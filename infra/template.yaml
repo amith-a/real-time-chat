@@ -70,6 +70,11 @@ Parameters:
     Type: String
     Description: S3 object key for rooms Lambda zip artifact
 
+  PermissionsBoundaryArn:
+    Type: String
+    Default: ""
+    Description: Optional IAM permissions boundary ARN attached to Lambda execution roles
+
 Resources:
   WebSocketStack:
     Type: AWS::CloudFormation::Stack
@@ -90,6 +95,7 @@ Resources:
         SweeperArtifactKey: !Ref SweeperArtifactKey
         FanoutRetryArtifactKey: !Ref FanoutRetryArtifactKey
         FanoutReplayArtifactKey: !Ref FanoutReplayArtifactKey
+        PermissionsBoundaryArn: !Ref PermissionsBoundaryArn
     DeletionPolicy: Delete
     UpdateReplacePolicy: Delete
 
@@ -104,6 +110,7 @@ Resources:
         UsersArtifactKey: !Ref UsersArtifactKey
         MessagesArtifactKey: !Ref MessagesArtifactKey
         RoomsArtifactKey: !Ref RoomsArtifactKey
+        PermissionsBoundaryArn: !Ref PermissionsBoundaryArn
     DeletionPolicy: Delete
     UpdateReplacePolicy: Delete
 

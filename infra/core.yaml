@@ -29,6 +29,8 @@ Resources:
           RequireLowercase: true
           RequireUppercase: true
       MfaConfiguration: "OFF"
+      UserPoolTags:
+        Project: real-time-chat
     DeletionPolicy: Delete
     UpdateReplacePolicy: Delete
 

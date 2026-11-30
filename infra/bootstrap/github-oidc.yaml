@@ -2,11 +2,16 @@ AWSTemplateFormatVersion: "2010-09-09"
 Description: GitHub Actions OIDC provider and deployment role for Real-Time Chat
 
 # Deploy this stack by hand, once, from your own credentials:
-#   aws cloudformation deploy --template-file infra/github-oidc.yaml \
-#     --stack-name github-oidc-realtime --capabilities CAPABILITY_NAMED_IAM
+#   aws cloudformation deploy --template-file infra/bootstrap/github-oidc.yaml \
+#     --stack-name realtime-chat-github-oidc --capabilities CAPABILITY_NAMED_IAM
 #
-# Keep the stack name and the role name OUTSIDE the patterns this role may manage
-# (realtime-chat-* and *-chat-*). Otherwise the role could rewrite its own permissions.
+# Keep the role and boundary names OUTSIDE the patterns this role may manage
+# (realtime-chat-* for IAM; realtime-chat-* and *-chat-* for other services).
+# The stack name realtime-chat-github-oidc matches the CloudFormation pattern on purpose and is
+# protected by the DenySelfStackMutation statement below.
+#
+# CI-created IAM roles/policies MUST be named realtime-chat-* and carry the permissions boundary
+# output by this stack (PermissionsBoundary property on AWS::IAM::Role).
 
 Metadata:
   cfn-lint:
@@ -69,6 +74,69 @@ Resources:
         - 6938fd4d98bab03faadb97b34396831e3780aea1
         - 1c587610401752a07a294037463f51e721925421
 
+  # Priority 1: Permissions boundary required on all Lambda execution roles created by CI/CD.
+  # Named outside realtime-chat-* and *-chat-* so the deployer role cannot modify or delete it.
+  LambdaExecutionPermissionsBoundary:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      ManagedPolicyName: !Sub "${RoleName}-lambda-boundary"
+      Description: Maximum permissions boundary for Lambda execution roles created by GitHub Actions
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: LambdaLogging
+            Effect: Allow
+            Action:
+              - logs:CreateLogGroup
+              - logs:CreateLogStream
+              - logs:PutLogEvents
+            Resource:
+              - !Sub "arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/*chat*"
+              - !Sub "arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/*chat*:*"
+
+          - Sid: DynamoDBTableAccess
+            Effect: Allow
+            Action:
+              - dynamodb:GetItem
+              - dynamodb:PutItem
+              - dynamodb:UpdateItem
+              - dynamodb:DeleteItem
+              - dynamodb:Query
+              - dynamodb:Scan
+              - dynamodb:BatchWriteItem
+              - dynamodb:ConditionCheckItem
+              - dynamodb:Scan
+            Resource:
+              - !Sub "arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/realtime-chat-*"
+              - !Sub "arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/realtime-chat-*/index/*"
+              - !Sub "arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/*-chat-table"
+              - !Sub "arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/*-chat-table/index/*"
+
+          - Sid: WebSocketManageConnections
+            Effect: Allow
+            Action:
+              - execute-api:ManageConnections
+            Resource:
+              - !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:*/*/POST/@connections/*"
+
+          - Sid: SqsFanoutQueues
+            Effect: Allow
+            Action:
+              - sqs:SendMessage
+              - sqs:ReceiveMessage
+              - sqs:DeleteMessage
+              - sqs:GetQueueAttributes
+              - sqs:ChangeMessageVisibility
+            Resource:
+              - !Sub "arn:${AWS::Partition}:sqs:${AWS::Region}:${AWS::AccountId}:realtime-chat-*"
+
+          - Sid: XRayTracing
+            Effect: Allow
+            Action:
+              - xray:PutTraceSegments
+              - xray:PutTelemetryRecords
+            Resource: "*"
+
   GitHubActionsDeployRole:
     Type: AWS::IAM::Role
     Properties:
@@ -115,7 +183,20 @@ Resources:
                   - cloudformation:ExecuteChangeSet
                   - cloudformation:DeleteChangeSet
                 Resource:
-                  - !Sub "arn:${AWS::Partition}:cloudformation:*:${AWS::AccountId}:stack/realtime-chat-*/*"
+                  - !Sub "arn:${AWS::Partition}:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/realtime-chat-*/*"
+
+              # Prevent self-modification if the OIDC stack is named realtime-chat-github-oidc
+              - Sid: DenySelfStackMutation
+                Effect: Deny
+                Action:
+                  - cloudformation:CreateStack
+                  - cloudformation:UpdateStack
+                  - cloudformation:DeleteStack
+                  - cloudformation:CreateChangeSet
+                  - cloudformation:ExecuteChangeSet
+                  - cloudformation:DeleteChangeSet
+                Resource:
+                  - !Sub "arn:${AWS::Partition}:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/realtime-chat-github-oidc/*"
 
               # 1b. These two actions do not support resource-level scoping
               - Sid: CloudFormationTemplateChecks
@@ -125,16 +206,14 @@ Resources:
                   - cloudformation:GetTemplateSummary
                 Resource: "*"
 
-              # 2. S3: artifact bucket(s) only
-              - Sid: ArtifactBuckets
+              # 2. S3: exact artifact bucket only; no bucket/version deletion from CI/CD
+              - Sid: ArtifactBucketManagement
                 Effect: Allow
                 Action:
                   - s3:CreateBucket
-                  - s3:DeleteBucket
                   - s3:GetBucketLocation
                   - s3:PutBucketPolicy
                   - s3:GetBucketPolicy
-                  - s3:DeleteBucketPolicy
                   - s3:PutBucketPublicAccessBlock
                   - s3:GetBucketPublicAccessBlock
                   - s3:PutBucketVersioning
@@ -147,13 +226,16 @@ Resources:
                   - s3:GetBucketTagging
                   - s3:ListBucket
                   - s3:ListBucketVersions
+                Resource:
+                  - !Sub "arn:${AWS::Partition}:s3:::realtime-chat-artifacts-${AWS::AccountId}"
+
+              - Sid: ArtifactBucketObjects
+                Effect: Allow
+                Action:
                   - s3:GetObject
                   - s3:PutObject
-                  - s3:DeleteObject
-                  - s3:DeleteObjectVersion
                 Resource:
-                  - !Sub "arn:${AWS::Partition}:s3:::realtime-chat-*"
-                  - !Sub "arn:${AWS::Partition}:s3:::realtime-chat-*/*"
+                  - !Sub "arn:${AWS::Partition}:s3:::realtime-chat-artifacts-${AWS::AccountId}/*"
 
               # 3. Lambda
               - Sid: LambdaFunctions
@@ -172,11 +254,13 @@ Resources:
                   - lambda:UntagResource
                   - lambda:ListTags
                 Resource:
-                  - !Sub "arn:${AWS::Partition}:lambda:*:${AWS::AccountId}:function:realtime-chat-*"
-                  - !Sub "arn:${AWS::Partition}:lambda:*:${AWS::AccountId}:function:*-chat-*"
+                  - !Sub "arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:realtime-chat-*"
+                  - !Sub "arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:*-chat-*"
 
-              # 4. API Gateway v2 (WebSocket API)
-              - Sid: WebSocketApi
+              # 4. API Gateway v2 (WebSocket & HTTP APIs)
+              # API Gateway v2 generates random API IDs, so /apis and /apis/* cannot be scoped by name.
+              # Scoped to the deployment region; tag operations require project stack ownership.
+              - Sid: ApiGatewayV2CreateAndManage
                 Effect: Allow
                 Action:
                   - apigateway:GET
@@ -185,9 +269,22 @@ Resources:
                   - apigateway:PATCH
                   - apigateway:DELETE
                 Resource:
-                  - !Sub "arn:${AWS::Partition}:apigateway:*::/apis"
-                  - !Sub "arn:${AWS::Partition}:apigateway:*::/apis/*"
-                  - !Sub "arn:${AWS::Partition}:apigateway:*::/tags/*"
+                  - !Sub "arn:${AWS::Partition}:apigateway:${AWS::Region}::/apis"
+                  - !Sub "arn:${AWS::Partition}:apigateway:${AWS::Region}::/apis/*"
+
+              - Sid: ApiGatewayV2Tags
+                Effect: Allow
+                Action:
+                  - apigateway:GET
+                  - apigateway:POST
+                  - apigateway:PUT
+                  - apigateway:PATCH
+                  - apigateway:DELETE
+                Resource:
+                  - !Sub "arn:${AWS::Partition}:apigateway:${AWS::Region}::/tags/*"
+                Condition:
+                  StringLike:
+                    aws:ResourceTag/aws:cloudformation:stack-name: realtime-chat-*
 
               # 5. DynamoDB table management (not data access)
               - Sid: DynamoDbTables
@@ -204,19 +301,22 @@ Resources:
                   - dynamodb:UntagResource
                   - dynamodb:ListTagsOfResource
                 Resource:
-                  - !Sub "arn:${AWS::Partition}:dynamodb:*:${AWS::AccountId}:table/realtime-chat-*"
-                  - !Sub "arn:${AWS::Partition}:dynamodb:*:${AWS::AccountId}:table/realtime-chat-*/index/*"
-                  - !Sub "arn:${AWS::Partition}:dynamodb:*:${AWS::AccountId}:table/*-chat-table"
-                  - !Sub "arn:${AWS::Partition}:dynamodb:*:${AWS::AccountId}:table/*-chat-table/index/*"
+                  - !Sub "arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/realtime-chat-*"
+                  - !Sub "arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/realtime-chat-*/index/*"
+                  - !Sub "arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/*-chat-table"
+                  - !Sub "arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/*-chat-table/index/*"
 
-              # 6a. Cognito: CreateUserPool cannot be scoped to a resource
+              # 6a. Cognito: CreateUserPool requires Resource: "*" but enforces Project=real-time-chat tag
               - Sid: CognitoCreateUserPool
                 Effect: Allow
                 Action:
                   - cognito-idp:CreateUserPool
                 Resource: "*"
+                Condition:
+                  StringEquals:
+                    aws:RequestTag/Project: real-time-chat
 
-              # 6b. Cognito: everything else on this account's pools
+              # 6b. Cognito: manage only user pools tagged with Project=real-time-chat
               - Sid: CognitoUserPools
                 Effect: Allow
                 Action:
@@ -232,7 +332,10 @@ Resources:
                   - cognito-idp:TagResource
                   - cognito-idp:UntagResource
                 Resource:
-                  - !Sub "arn:${AWS::Partition}:cognito-idp:*:${AWS::AccountId}:userpool/*"
+                  - !Sub "arn:${AWS::Partition}:cognito-idp:${AWS::Region}:${AWS::AccountId}:userpool/*"
+                Condition:
+                  StringEquals:
+                    aws:ResourceTag/Project: real-time-chat
 
               # 7a. CloudWatch Logs: Lambda log groups for this project
               - Sid: LambdaLogGroups
@@ -250,8 +353,8 @@ Resources:
                   - logs:UntagResource
                   - logs:ListTagsForResource
                 Resource:
-                  - !Sub "arn:${AWS::Partition}:logs:*:${AWS::AccountId}:log-group:/aws/lambda/*chat*"
-                  - !Sub "arn:${AWS::Partition}:logs:*:${AWS::AccountId}:log-group:/aws/lambda/*chat*:*"
+                  - !Sub "arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/*chat*"
+                  - !Sub "arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/*chat*:*"
 
               # 7b. DescribeLogGroups is evaluated against the log-group wildcard
               - Sid: LogGroupDescribe
@@ -259,23 +362,46 @@ Resources:
                 Action:
                   - logs:DescribeLogGroups
                 Resource:
-                  - !Sub "arn:${AWS::Partition}:logs:*:${AWS::AccountId}:log-group:*"
+                  - !Sub "arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:*"
 
-              # 8a. IAM: manage the project's roles and policies
-              - Sid: IamProjectRolesAndPolicies
+              # 8a. IAM: CreateRole MUST attach LambdaExecutionPermissionsBoundary.
+              # Scoped to realtime-chat-* only (no *-chat-*), so pre-existing roles are out of reach.
+              - Sid: IamCreateProjectRolesWithBoundary
                 Effect: Allow
                 Action:
                   - iam:CreateRole
+                  - iam:PutRolePermissionsBoundary
+                Resource:
+                  - !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:role/realtime-chat-*"
+                Condition:
+                  StringEquals:
+                    iam:PermissionsBoundary: !Ref LambdaExecutionPermissionsBoundary
+
+              # 8b. IAM: change a role's permissions ONLY if it carries the boundary
+              - Sid: IamRolePermissionsRequireBoundary
+                Effect: Allow
+                Action:
+                  - iam:AttachRolePolicy
+                  - iam:DetachRolePolicy
+                  - iam:PutRolePolicy
+                  - iam:DeleteRolePolicy
+                Resource:
+                  - !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:role/realtime-chat-*"
+                Condition:
+                  StringEquals:
+                    iam:PermissionsBoundary: !Ref LambdaExecutionPermissionsBoundary
+
+              # 8c. IAM: remaining role management and project managed policies
+              # (the boundary itself cannot be removed: iam:DeleteRolePermissionsBoundary is not granted)
+              - Sid: IamProjectRolesAndPolicies
+                Effect: Allow
+                Action:
                   - iam:DeleteRole
                   - iam:GetRole
                   - iam:UpdateAssumeRolePolicy
                   - iam:TagRole
                   - iam:UntagRole
-                  - iam:AttachRolePolicy
-                  - iam:DetachRolePolicy
-                  - iam:PutRolePolicy
                   - iam:GetRolePolicy
-                  - iam:DeleteRolePolicy
                   - iam:ListRolePolicies
                   - iam:ListAttachedRolePolicies
                   - iam:CreatePolicy
@@ -288,18 +414,15 @@ Resources:
                   - iam:TagPolicy
                   - iam:UntagPolicy
                 Resource:
-                  - !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:role/*-chat-*"
                   - !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:role/realtime-chat-*"
-                  - !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:policy/*-chat-*"
                   - !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:policy/realtime-chat-*"
 
-              # 8b. PassRole: these roles may only be handed to Lambda
+              # 8d. PassRole: these roles may only be handed to Lambda
               - Sid: PassRoleToLambdaOnly
                 Effect: Allow
                 Action:
                   - iam:PassRole
                 Resource:
-                  - !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:role/*-chat-*"
                   - !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:role/realtime-chat-*"
                 Condition:
                   StringEquals:
@@ -318,18 +441,30 @@ Resources:
                   - sqs:UntagQueue
                   - sqs:ListQueueTags
                 Resource:
-                  - !Sub "arn:${AWS::Partition}:sqs:*:${AWS::AccountId}:realtime-chat-*"
+                  - !Sub "arn:${AWS::Partition}:sqs:${AWS::Region}:${AWS::AccountId}:realtime-chat-*"
 
               # 10. Lambda EventSourceMappings (SQS -> Lambda)
-              - Sid: LambdaEventSourceMappings
+              # ListEventSourceMappings is read-only and requires Resource: "*".
+              - Sid: LambdaEventSourceMappingsRead
+                Effect: Allow
+                Action:
+                  - lambda:ListEventSourceMappings
+                Resource: "*"
+
+              # Mutating EventSourceMappings are conditioned on project Lambda FunctionArns.
+              - Sid: LambdaEventSourceMappingsWrite
                 Effect: Allow
                 Action:
                   - lambda:CreateEventSourceMapping
                   - lambda:DeleteEventSourceMapping
                   - lambda:UpdateEventSourceMapping
                   - lambda:GetEventSourceMapping
-                  - lambda:ListEventSourceMappings
                 Resource: "*"
+                Condition:
+                  ArnLike:
+                    lambda:FunctionArn:
+                      - !Sub "arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:realtime-chat-*"
+                      - !Sub "arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:*-chat-*"
 
               # 11. EventBridge rules for scheduled sweeper
               - Sid: EventBridgeRules
@@ -346,22 +481,29 @@ Resources:
                   - events:TagResource
                   - events:UntagResource
                 Resource:
-                  - !Sub "arn:${AWS::Partition}:events:*:${AWS::AccountId}:rule/realtime-chat-*"
+                  - !Sub "arn:${AWS::Partition}:events:${AWS::Region}:${AWS::AccountId}:rule/realtime-chat-*"
 
-              # 12. CloudWatch Dashboards and Alarms for observability
-              - Sid: CloudWatchObservability
+              # 12. CloudWatch Dashboards and Alarms scoped to project resources
+              - Sid: CloudWatchDashboards
                 Effect: Allow
                 Action:
                   - cloudwatch:PutDashboard
                   - cloudwatch:DeleteDashboards
                   - cloudwatch:GetDashboard
+                Resource:
+                  - !Sub "arn:${AWS::Partition}:cloudwatch::${AWS::AccountId}:dashboard/realtime-chat-*"
+
+              - Sid: CloudWatchAlarms
+                Effect: Allow
+                Action:
                   - cloudwatch:PutMetricAlarm
                   - cloudwatch:DeleteAlarms
                   - cloudwatch:DescribeAlarms
                   - cloudwatch:TagResource
                   - cloudwatch:UntagResource
                   - cloudwatch:ListTagsForResource
-                Resource: "*"
+                Resource:
+                  - !Sub "arn:${AWS::Partition}:cloudwatch:${AWS::Region}:${AWS::AccountId}:alarm:realtime-chat-*"
 
 Outputs:
   RoleArn:
@@ -369,6 +511,12 @@ Outputs:
     Value: !GetAtt GitHubActionsDeployRole.Arn
     Export:
       Name: !Sub "${AWS::StackName}-RoleArn"
+
+  LambdaPermissionsBoundaryArn:
+    Description: ARN of the IAM permissions boundary required on Lambda execution roles
+    Value: !Ref LambdaExecutionPermissionsBoundary
+    Export:
+      Name: !Sub "${AWS::StackName}-LambdaPermissionsBoundaryArn"
 
   OIDCProviderArn:
     Description: ARN of the GitHub OIDC identity provider

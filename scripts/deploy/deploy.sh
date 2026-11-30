@@ -146,6 +146,18 @@ aws s3 sync "$NESTED_TEMPLATES_DIR" "s3://${BUCKET}/templates/" --region "$REGIO
 # 8. Deploy the root application stack (which deploys nested WebSocket & HTTP stacks)
 echo "Deploying application stack..."
 
+PERMISSIONS_BOUNDARY_ARN=${LAMBDA_PERMISSIONS_BOUNDARY_ARN:-}
+if [[ -z "$PERMISSIONS_BOUNDARY_ARN" ]]; then
+  PERMISSIONS_BOUNDARY_ARN=$(aws cloudformation describe-stacks \
+    --stack-name "realtime-chat-github-oidc" \
+    --region "$REGION" \
+    --query "Stacks[0].Outputs[?OutputKey=='LambdaPermissionsBoundaryArn'].OutputValue | [0]" \
+    --output text 2>/dev/null || true)
+  if [[ "$PERMISSIONS_BOUNDARY_ARN" == "None" ]]; then
+    PERMISSIONS_BOUNDARY_ARN=""
+  fi
+fi
+
 aws cloudformation deploy \
   --template-file "$APP_TEMPLATE" \
   --stack-name "$APP_STACK" \
@@ -166,6 +178,7 @@ aws cloudformation deploy \
     UsersArtifactKey="$USERS_ARTIFACT_KEY" \
     MessagesArtifactKey="$MESSAGES_ARTIFACT_KEY" \
     RoomsArtifactKey="$ROOMS_ARTIFACT_KEY" \
+    PermissionsBoundaryArn="$PERMISSIONS_BOUNDARY_ARN" \
   --capabilities CAPABILITY_NAMED_IAM \
   --region "$REGION" \
   --no-fail-on-empty-changeset
