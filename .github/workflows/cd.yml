@@ -60,6 +60,45 @@ jobs:
         if: steps.check_oidc.outputs.enabled == 'true'
         run: npm ci
 
+      - name: Debug GitHub OIDC claims
+        if: steps.check_oidc.outputs.enabled == 'true'
+        env:
+          OIDC_REQUEST_URL: ${{ env.ACTIONS_ID_TOKEN_REQUEST_URL }}
+          OIDC_REQUEST_TOKEN: ${{ env.ACTIONS_ID_TOKEN_REQUEST_TOKEN }}
+        run: |
+          set -euo pipefail
+
+          RESPONSE=$(curl -fsS \
+            -H "Authorization: Bearer $OIDC_REQUEST_TOKEN" \
+            "${OIDC_REQUEST_URL}&audience=sts.amazonaws.com")
+
+          TOKEN=$(echo "$RESPONSE" | jq -r '.value')
+
+          if [ -z "$TOKEN" ] || [ "$TOKEN" = "null" ]; then
+            echo "::error::Unable to retrieve GitHub OIDC token."
+            exit 1
+          fi
+
+          PAYLOAD=$(echo "$TOKEN" | cut -d '.' -f2)
+
+          # Decode JWT payload safely, including Base64URL padding.
+          CLAIMS=$(python3 -c '
+          import base64, json, sys
+          payload = sys.argv[1]
+          payload += "=" * (-len(payload) % 4)
+          decoded = base64.urlsafe_b64decode(payload)
+          claims = json.loads(decoded)
+          print(json.dumps({
+              "sub": claims.get("sub"),
+              "aud": claims.get("aud"),
+              "repository": claims.get("repository"),
+              "ref": claims.get("ref"),
+              "event_name": claims.get("event_name")
+          }, indent=2))
+          ' "$PAYLOAD")
+
+          echo "$CLAIMS"
+
       - name: Configure AWS credentials via OIDC
         if: steps.check_oidc.outputs.enabled == 'true'
         uses: aws-actions/configure-aws-credentials@v4
