@@ -29,6 +29,16 @@ Parameters:
     Type: String
     Default: real-time-chat
     Description: GitHub repository name
+  
+  GitHubOwnerId:
+    Type: String
+    Description: GitHub organization or user ID
+    Default: "73354191"
+
+  GitHubRepositoryId:
+    Type: String
+    Description: GitHub repository ID
+    Default: "1421045728"
 
   GitHubBranch:
     Type: String
@@ -160,7 +170,7 @@ Resources:
               StringEquals:
                 token.actions.githubusercontent.com:aud: sts.amazonaws.com
                 # Exact match: only this repository, only this branch.
-                token.actions.githubusercontent.com:sub: !Sub "repo:${GitHubOrg}/${GitHubRepo}:ref:refs/heads/${GitHubBranch}"
+                token.actions.githubusercontent.com:sub: !Sub "repo:${GitHubOrg}@${GitHubOwnerId}/${GitHubRepo}@${GitHubRepositoryId}:ref:refs/heads/${GitHubBranch}"
       Policies:
         - PolicyName: RealTimeChatDeploymentPolicy
           PolicyDocument:
