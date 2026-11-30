@@ -34,11 +34,7 @@
     "estimatedDynamoDbQueriesPerMessage": 52,
     "resumeTestValid": true,
     "probeErrors": 0,
-    "expectedMissedSeqs": [
-      21,
-      22,
-      23
-    ],
+    "expectedMissedSeqs": [21, 22, 23],
     "resumeSuccessCount": 20,
     "resumeErrors": 0,
     "reconnectResumeP50Ms": 3053,
