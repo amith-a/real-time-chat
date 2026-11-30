@@ -60,17 +60,24 @@ jobs:
         if: steps.check_oidc.outputs.enabled == 'true'
         run: npm ci
 
+      
       - name: Debug GitHub OIDC claims
         if: steps.check_oidc.outputs.enabled == 'true'
-        env:
-          OIDC_REQUEST_URL: ${{ env.ACTIONS_ID_TOKEN_REQUEST_URL }}
-          OIDC_REQUEST_TOKEN: ${{ env.ACTIONS_ID_TOKEN_REQUEST_TOKEN }}
         run: |
           set -euo pipefail
 
+          if [ -z "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ] || [ -z "${ACTIONS_ID_TOKEN_REQUEST_TOKEN:-}" ]; then
+            echo "::error::GitHub OIDC environment variables are missing."
+            exit 1
+          fi
+
+          URL="$ACTIONS_ID_TOKEN_REQUEST_URL"
+          SEP='?'
+          [[ "$URL" == *\?* ]] && SEP='&'
+
           RESPONSE=$(curl -fsS \
-            -H "Authorization: Bearer $OIDC_REQUEST_TOKEN" \
-            "${OIDC_REQUEST_URL}&audience=sts.amazonaws.com")
+            -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            "${URL}${SEP}audience=sts.amazonaws.com")
 
           TOKEN=$(echo "$RESPONSE" | jq -r '.value')
 
@@ -81,13 +88,11 @@ jobs:
 
           PAYLOAD=$(echo "$TOKEN" | cut -d '.' -f2)
 
-          # Decode JWT payload safely, including Base64URL padding.
-          CLAIMS=$(python3 -c '
+          python3 -c '
           import base64, json, sys
           payload = sys.argv[1]
           payload += "=" * (-len(payload) % 4)
-          decoded = base64.urlsafe_b64decode(payload)
-          claims = json.loads(decoded)
+          claims = json.loads(base64.urlsafe_b64decode(payload))
           print(json.dumps({
               "sub": claims.get("sub"),
               "aud": claims.get("aud"),
@@ -95,9 +100,7 @@ jobs:
               "ref": claims.get("ref"),
               "event_name": claims.get("event_name")
           }, indent=2))
-          ' "$PAYLOAD")
-
-          echo "$CLAIMS"
+          ' "$PAYLOAD"
 
       - name: Configure AWS credentials via OIDC
         if: steps.check_oidc.outputs.enabled == 'true'
